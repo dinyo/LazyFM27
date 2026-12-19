@@ -1,0 +1,110 @@
+// Keep the existing scouting views independent of the desktop transport.
+const invoke = (window as unknown as {
+  __TAURI__?: { core: { invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> } };
+}).__TAURI__?.core.invoke;
+const wails = (window as unknown as {
+  go?: { main?: { App?: Record<string, (...args: any[]) => Promise<any>> } };
+}).go?.main?.App;
+
+if (invoke || wails) {
+  const unsupported = () => Promise.reject(new Error('This action requires a live game integration.'));
+  const call = <T>(method: string, args: unknown[], command: string, legacyArgs?: Record<string, unknown>): Promise<T> => {
+    if (wails?.[method]) return wails[method](...args);
+    return invoke ? invoke(command, legacyArgs) : unsupported();
+  };
+  const begin = new Set<(id: number) => void>();
+  const chunk = new Set<(data: ArrayBuffer, received: number, total: number, id: number) => void>();
+  const end = new Set<(ok: boolean, id: number) => void>();
+  let generation = 0;
+  let domainPresetReady: Promise<unknown> = Promise.resolve();
+  const afterDomainPreset = <T>(method: string, args: unknown[], command: string, legacyArgs?: Record<string, unknown>) =>
+    Promise.resolve().then(() => domainPresetReady).then(() => call<T>(method, args, command, legacyArgs));
+  function subscribe<T>(set: Set<T>, callback: T) {
+    set.add(callback);
+    return () => { set.delete(callback); };
+  }
+
+  window.api = {
+    host: wails ? 'wails' : 'tauri',
+    holiday: {
+      dashboard: () => call('Dashboard', [], 'dashboard'),
+      browse: () => call('Browse', [], 'browse'),
+      setCredit: enabled => call('SetCredit', [enabled], 'set_credit', { enabled }),
+      installPlugin: () => call('Install', [false], 'install', { loader: false }),
+      installLoader: () => call('Install', [true], 'install', { loader: true }),
+    },
+    status: () => call('Status', [], 'status'),
+    async loadSnapshot(preset) {
+      if (!wails) return call('LoadSnapshot', [], 'load_snapshot', { preset });
+      const response = await fetch('/snapshot', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(preset || {}),
+      });
+      if (!response.ok) throw new Error(await response.text());
+      return response.json();
+    },
+    setDomainPreset: preset => {
+      const update = call<Record<string, any>>('SetDomainPreset', [preset], 'set_domain_preset', { preset });
+      domainPresetReady = update.catch(() => undefined);
+      return update;
+    },
+    setDomainHistory: history => call('SetDomainHistory', [history], 'set_domain_history', { history }),
+    playerDomainDetails: ids => afterDomainPreset('PlayerDomainDetails', [ids], 'player_domain_details', { ids }),
+    applyDomainFilters: request => afterDomainPreset('ApplyDomainFilters', [request], 'apply_domain_filters', { request }),
+    calculateBestXI: request => afterDomainPreset('CalculateBestXI', [request], 'calculate_best_xi', { request }),
+    domainRankValues: request => afterDomainPreset('DomainRankValues', [request], 'domain_rank_values', { request }),
+    calculateSquadAnalysis: request => afterDomainPreset('CalculateSquadAnalysis', [request], 'calculate_squad_analysis', { request }),
+    filterDomainClubs: request => call('FilterDomainClubs', [request], 'filter_domain_clubs', { request }),
+    domainClubFacets: () => call('DomainClubFacets', [], 'domain_club_facets'),
+    calculateComparisonRows: request => afterDomainPreset('CalculateComparisonRows', [request], 'calculate_comparison_rows', { request }),
+    async loadDump() {
+      const id = ++generation;
+      begin.forEach(listener => listener(id));
+      let ok = false;
+      try {
+        const { dumpSize: total, revision } = await window.api.status();
+        if (!total) return { ok, id };
+        for (let offset = 0; offset < total;) {
+          const payload = await call<ArrayBuffer | string>('ReadDumpChunk', [offset, total, revision], 'read_dump_chunk', { offset, total });
+          let data: ArrayBuffer;
+          if (typeof payload === 'string') {
+            const binary = atob(payload);
+            const bytes = new Uint8Array(binary.length);
+            for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+            data = bytes.buffer;
+          } else data = payload;
+          if (id !== generation || !data.byteLength) return { ok, id };
+          offset += data.byteLength;
+          chunk.forEach(listener => listener(data, offset, total, id));
+        }
+        ok = true;
+        return { ok, id };
+      } finally {
+        end.forEach(listener => listener(ok, id));
+      }
+    },
+    onDumpBegin: callback => subscribe(begin, callback),
+    onDumpChunk: callback => subscribe(chunk, callback),
+    onDumpEnd: callback => subscribe(end, callback),
+    dumpAck: () => { /* Pull-based IPC already waits for each chunk. */ },
+    scanGame: () => call('ScanGame', [], 'refresh'),
+    loadGameShortlist: () => call('LoadGameShortlist', [], 'load_game_shortlist'),
+    checkInterest: (ids, club) => call('CheckInterest', [ids, club], 'check_interest', { ids, club }),
+    fmStatus: () => call('FMStatus', [], 'fm_status'),
+    diagnostics: () => call('Diagnostics', [], 'diagnostics'),
+    clearData: () => call('ClearData', [], 'clear_data'),
+    scanConfig: () => call('ScanConfig', [], 'scan_config'),
+    setScanConfig: db => call('SetScanConfig', [db], 'set_scan_config', { db }),
+    exportFmf: (name, ids) => call('ExportFmf', [name, ids], 'export_fmf', { name, ids }),
+    importFmf: () => call('ImportFmf', [], 'import_fmf'),
+    historyAdd: (manager, gameDate, players) => {
+      // History only needs four fields; keep the full scouting dataset out of IPC.
+      const points = players.map(({ id, ca, pa, value }) => ({ id, ca, pa, value }));
+      return call('HistoryAdd', [manager ?? '', gameDate ?? '', points], 'history_add', { manager, gameDate, players: points });
+    },
+    historyDeltas: (manager, since) => call('HistoryDeltas', [manager, since ?? null], 'history_deltas', { manager, since }),
+    historySeries: (uid, manager) => call('HistorySeries', [uid, manager], 'history_series', { uid, manager }),
+    historyClear: (manager, gameDate) => call('HistoryClear', [manager, gameDate ?? ''], 'history_clear', { manager, gameDate }),
+  };
+}

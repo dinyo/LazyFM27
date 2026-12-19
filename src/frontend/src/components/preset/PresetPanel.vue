@@ -1,0 +1,80 @@
+<script setup lang="ts">
+import UiFileInput from '../ui/UiFileInput.vue';
+import UiButton from '../ui/UiButton.vue';
+import { onMounted, ref } from 'vue';
+import { applyPreset, activeKey, activePreset, builtIns, initPresets, loadBuiltIn, resetBuiltIn, type PresetData } from '../../lib/presets';
+import WeightEditor from './WeightEditor.vue';
+
+const editorOpen = ref(false);
+const error = ref('');
+
+onMounted(initPresets);
+
+async function onFile(e: Event) {
+  const input = e.target as HTMLInputElement;
+  const file = input.files?.[0];
+  if (!file) return;
+  error.value = '';
+  try {
+    const data = JSON.parse(await file.text()) as PresetData;
+    if (data.baseline == null || !data.position_weights) throw new Error('Missing baseline or position_weights');
+    applyPreset(data, 'custom');
+  } catch (err) {
+    error.value = `Could not load preset: ${err instanceof Error ? err.message : String(err)}`;
+  }
+  input.value = '';
+}
+</script>
+
+<template>
+  <section class="space-y-3">
+    <div class="flex items-center justify-between gap-3">
+      <h3 class="text-xs font-bold uppercase tracking-wider text-slate-400">Meta preset</h3>
+      <span class="rounded-full border border-sky-500/40 bg-sky-500/10 px-2 py-0.5 text-xs text-sky-300">
+        {{ builtIns.find((b) => b.key === activeKey)?.label ?? activePreset.name }}
+      </span>
+    </div>
+
+    <div class="space-y-2">
+      <div v-for="b in builtIns" :key="b.key" class="rounded-lg border border-slate-700/60 bg-slate-800/30 p-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="min-w-0">
+            <div class="text-sm font-semibold text-slate-200">{{ b.label }}</div>
+            <div class="text-xs text-slate-500">{{ b.note }}</div>
+          </div>
+          <div class="flex shrink-0 gap-2">
+            <UiButton
+              class="rounded border border-slate-600 px-2 py-1 text-xs text-slate-300 hover:border-sky-500 hover:text-sky-300"
+              :class="activeKey === b.key ? 'border-sky-500/60 text-sky-300' : ''"
+              @click="loadBuiltIn(b.key)"
+            >
+              Load
+            </UiButton>
+            <UiButton
+              class="rounded border border-slate-700 px-2 py-1 text-xs text-slate-500 hover:border-slate-500 hover:text-slate-300"
+              @click="resetBuiltIn(b.key)"
+            >
+              Reset
+            </UiButton>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="flex flex-wrap items-center gap-3">
+      <UiButton
+        class="rounded border border-slate-600 bg-slate-800 px-3 py-1.5 text-xs text-slate-300 hover:border-sky-500 hover:text-sky-300"
+        @click="editorOpen = true"
+      >
+        Edit weights
+      </UiButton>
+      <label class="cursor-pointer rounded border border-slate-700 px-3 py-1.5 text-xs text-slate-400 hover:border-slate-500 hover:text-slate-200">
+        Load JSON file
+        <UiFileInput accept="application/json,.json" aria-label="Import preset JSON" @change="onFile" />
+      </label>
+    </div>
+    <p v-if="error" class="text-xs text-rose-300">{{ error }}</p>
+
+    <WeightEditor v-model:open="editorOpen" />
+  </section>
+</template>

@@ -1,0 +1,568 @@
+package main
+
+import (
+	"fmt"
+	"math"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+	"unicode"
+
+	"golang.org/x/text/unicode/norm"
+)
+
+var positionRank = map[string]int{
+	"GK": 0, "DR": 1, "DC": 2, "DL": 3, "WBR": 4, "WBL": 5, "DM": 6,
+	"MR": 7, "MC": 8, "ML": 9, "AMR": 10, "AMC": 11, "AML": 12, "ST": 13,
+}
+
+type indexedDomainPlayer struct {
+	player object
+	index  int
+	value  any
+}
+
+// ApplyDomainFilters runs the active list query in Go and returns the matching
+// player IDs in display order. The browser only maps those IDs to rendered rows.
+func (a *App) ApplyDomainFilters(request object) ([]any, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.domainSnapshot == nil {
+		return nil, fmt.Errorf("snapshot is not loaded")
+	}
+	meta := asObject(a.domainSnapshot["meta"])
+	filters := asObject(request["filters"])
+	if filters == nil {
+		filters = object{}
+	}
+	mode := stringValue(request["mode"])
+	rows := asRows(a.domainSnapshot["players"])
+	isStaff := mode == "staff"
+	isShortlist := mode == "shortlist"
+	isMyPlayer := mode == "myplayer"
+	if isStaff {
+		rows = asRows(a.domainSnapshot["staff"])
+	}
+	shortlist := make(map[string]bool)
+	for _, value := range asSlice(request["shortlist"]) {
+		shortlist[idKey(value)] = true
+	}
+	interestTrials := asObject(request["interestTrials"])
+	history := asObject(request["history"])
+	historyMap := asObject(history["map"])
+	historyRefIndex := asFloat(history["refIdx"])
+	historyAvailable := history["enabled"] == true
+	hideCapa := request["hideCapa"] == true
+	sortKey := stringValue(request["sortKey"])
+	sortDirection := asFloat(request["sortDir"])
+	if sortDirection == 0 {
+		sortDirection = -1
+	}
+
+	search := foldDomain(strings.TrimSpace(stringValue(filters["search"])))
+	nation := foldDomain(strings.TrimSpace(stringValue(filters["nat"])))
+	division := foldDomain(strings.TrimSpace(stringValue(filters["div"])))
+	positionFilter := stringSet(asSlice(filters["pos"]))
+	threshold := clamp(parseIntDefault(filters["posMinProf"], 15), 1, 20)
+	myClubOnly := !isStaff && (filters["myClubOnly"] == true || isMyPlayer)
+	myClub := foldDomain(stringValue(meta["myClub"]))
+	myClubID := asFloat(meta["myClubId"])
+	myTeams := stringSet(asSlice(request["myPlayerTeamFilter"]))
+	if len(myTeams) == 0 {
+		myTeams["first"] = true
+	}
+	selectedInterest := ""
+	if !isStaff && stringValue(filters["gameInterest"]) != "" {
+		selectedInterest = stringValue(filters["gameInterest"])
+	}
+	contractMax := 0.0
+	switch stringValue(filters["contract"]) {
+	case "exp6":
+		contractMax = 6
+	case "exp12":
+		contractMax = 12
+	}
+
+	ownPlayers := []object{}
+	if isMyPlayer {
+		for _, player := range rows {
+			if matchesMyClub(player, meta, myClubID, myClub) {
+				ownPlayers = append(ownPlayers, player)
+			}
+		}
+	}
+	hasKnownMyPlayerTeam := false
+	for _, player := range ownPlayers {
+		if player["_domain"] != nil && asObject(player["_domain"])["teamGroup"] != nil {
+			hasKnownMyPlayerTeam = true
+			break
+		}
+	}
+
+	out := make([]indexedDomainPlayer, 0, len(rows))
+	for index, player := range rows {
+		name := strings.TrimSpace(stringValue(player["name"]))
+		if name == "" || name == "?" {
+			continue
+		}
+		id := idKey(player["id"])
+		if !isStaff && stringValue(player["club"]) == "" &&
+			asFloat(player["worldRep"]) == 65535 && !shortlist[id] {
+			continue
+		}
+		if !isStaff && (filters["shortlistOnly"] == true || isShortlist) && !shortlist[id] {
+			continue
+		}
+		if historyAvailable && filters["newOnly"] == true {
+			point := asSlice(historyMap[id])
+			if len(point) < 5 || point[4] == nil || asFloat(point[4]) <= historyRefIndex {
+				continue
+			}
+		}
+		if search != "" && !strings.Contains(foldDomain(stringValue(player["name"])+"\x00"+stringValue(player["club"])), search) {
+			continue
+		}
+		age, hasAge := domainNumber(asObject(player["_domain"])["age"])
+		if !hasAge {
+			age, hasAge = domainNumber(player["age"])
+		}
+		if hasAge && (age < valueOr(filters["ageMin"], 0) || age > valueOr(filters["ageMax"], 99)) {
+			continue
+		}
+		ca := asFloat(player["ca"])
+		if ca < valueOr(filters["caMin"], 0) || ca > valueOr(filters["caMax"], 999) {
+			continue
+		}
+		pa := asFloat(player["pa"])
+		if pa < valueOr(filters["paMin"], 0) || pa > valueOr(filters["paMax"], 999) {
+			continue
+		}
+		domain := asObject(player["_domain"])
+		if !isStaff && (valueOr(filters["metaMin"], 0) > 0 || valueOr(filters["metaMax"], 99) < 99) {
+			score, ok := queryScore(domain, "meta", stringValue(request["metaViewPos"]))
+			if !ok || score < valueOr(filters["metaMin"], 0) || score > valueOr(filters["metaMax"], 99) {
+				continue
+			}
+		}
+		if !isStaff && !hideCapa && (valueOr(filters["metaPaMin"], 0) > 0 || valueOr(filters["metaPaMax"], 99) < 99) {
+			score, ok := queryScore(domain, "metaPa", stringValue(request["metaViewPos"]))
+			if !ok || score < valueOr(filters["metaPaMin"], 0) || score > valueOr(filters["metaPaMax"], 99) {
+				continue
+			}
+		}
+		point := asSlice(historyMap[id])
+		growth, hasGrowth := historyGrowth(player, point)
+		if !isStaff && historyAvailable && (filters["growthMin"] != nil || filters["growthMax"] != nil) {
+			if !hasGrowth {
+				continue
+			}
+			if minimum, ok := domainNumber(filters["growthMin"]); ok && growth < minimum {
+				continue
+			}
+			if maximum, ok := domainNumber(filters["growthMax"]); ok && growth > maximum {
+				continue
+			}
+		}
+		if nation != "" {
+			natText := strings.Join(stringValues(asSlice(player["nat"])), " ") + " " + stringValue(domain["nationLabel"])
+			if !strings.Contains(foldDomain(natText), nation) {
+				continue
+			}
+		}
+		if division != "" && !strings.Contains(foldDomain(stringValue(player["div"])), division) {
+			continue
+		}
+		if filters["freeOnly"] == true && domain["free"] != true {
+			continue
+		}
+		if filters["listedOnly"] == true && player["listed"] != true && player["loanListed"] != true {
+			continue
+		}
+		if selectedInterest != "" {
+			personInterest := asObject(interestTrials[id])
+			value := stringValue(personInterest[stringValue(request["interestKind"])])
+			if interestLabel(value) != selectedInterest {
+				continue
+			}
+		}
+		if filters["euOnly"] == true && domain["eu"] != true {
+			continue
+		}
+		gender := stringValue(filters["gender"])
+		if gender == "m" && asFloat(player["gender"]) == 1 {
+			continue
+		}
+		if gender == "v" && asFloat(player["gender"]) != 1 {
+			continue
+		}
+		switch stringValue(filters["transferStatus"]) {
+		case "sale":
+			if player["listed"] != true {
+				continue
+			}
+		case "loan":
+			if player["loanListed"] != true {
+				continue
+			}
+		case "any":
+			if player["listed"] != true && player["loanListed"] != true {
+				continue
+			}
+		}
+		if stringValue(filters["contract"]) == "free" && domain["free"] != true {
+			continue
+		}
+		if contractMax > 0 {
+			months, ok := domainNumber(domain["monthsUntil"])
+			if !ok || months > contractMax {
+				continue
+			}
+		}
+		if isStaff && stringValue(filters["staffRole"]) != "" && !containsString(asSlice(domain["roleKeys"]), stringValue(filters["staffRole"])) {
+			continue
+		}
+		if isStaff && filters["recruitableOnly"] == true && domain["recruitable"] != true {
+			continue
+		}
+		if myClubOnly && !matchesMyClub(player, meta, myClubID, myClub) {
+			continue
+		}
+		if isMyPlayer {
+			group := stringValue(domain["teamGroup"])
+			if group == "" {
+				if hasKnownMyPlayerTeam || !myTeams["first"] {
+					continue
+				}
+			} else if !myTeams[group] {
+				continue
+			}
+		}
+		if len(positionFilter) > 0 && !matchesPositions(player, positionFilter, threshold) {
+			continue
+		}
+		out = append(out, indexedDomainPlayer{player: player, index: index})
+	}
+
+	if sortKey != "sl" {
+		for i := range out {
+			out[i].value = playerSortValue(out[i].player, sortKey, request, historyMap)
+		}
+		sort.SliceStable(out, func(i, j int) bool {
+			left, right := out[i].value, out[j].value
+			if isEmptyValue(left) {
+				return false
+			}
+			if isEmptyValue(right) {
+				return true
+			}
+			comparison := compareDomainValues(left, right)
+			return float64(comparison)*sortDirection < 0
+		})
+	}
+	ids := make([]any, 0, len(out))
+	for _, item := range out {
+		ids = append(ids, item.player["id"])
+	}
+	return ids, nil
+}
+
+func historyGrowth(player object, point []any) (float64, bool) {
+	if len(point) == 0 || point[0] == nil {
+		return 0, false
+	}
+	base, ok := domainNumber(point[0])
+	if !ok || base < 40 {
+		return 0, false
+	}
+	return asFloat(player["ca"]) - base, true
+}
+
+func matchesMyClub(player, meta object, myClubID float64, myClub string) bool {
+	if myClubID > 0 {
+		ids := []any{player["clubId"], player["ownerClubId"]}
+		hasID := false
+		for _, value := range ids {
+			id, ok := domainNumber(value)
+			if ok && id > 0 {
+				hasID = true
+				if id == myClubID {
+					return true
+				}
+			}
+		}
+		if hasID {
+			return false
+		}
+	}
+	if myClub == "" {
+		myClub = foldDomain(stringValue(meta["myClub"]))
+	}
+	return myClub != "" &&
+		(foldDomain(stringValue(player["club"])) == myClub ||
+			foldDomain(stringValue(player["ownerClub"])) == myClub)
+}
+
+func matchesPositions(player object, filter map[string]bool, threshold float64) bool {
+	proficiency := asObject(player["posProficiency"])
+	if len(proficiency) > 0 {
+		for pos := range filter {
+			value, ok := domainNumber(proficiency[pos])
+			if ok && value >= threshold {
+				return true
+			}
+		}
+		return false
+	}
+	for _, value := range asSlice(player["posArr"]) {
+		if filter[stringValue(value)] {
+			return true
+		}
+	}
+	return false
+}
+
+func playerSortValue(player object, key string, request object, history map[string]any) any {
+	domain := asObject(player["_domain"])
+	switch key {
+	case "name":
+		return valueOrText(player["name"], "")
+	case "age":
+		return firstDomain(domain["age"], player["age"])
+	case "ca", "pa", "value", "wage", "height", "fee":
+		return player[key]
+	case "pos":
+		return bestPositionRank(player, valueOr(asObject(request["filters"])["posMinProf"], 15))
+	case "club":
+		return domain["clubLabel"]
+	case "nat":
+		return domain["nationLabel"]
+	case "eu":
+		if domain["eu"] == true {
+			return 1.0
+		}
+		return 0.0
+	case "meta":
+		score, ok := queryScore(domain, "meta", stringValue(request["metaViewPos"]))
+		if ok {
+			return score
+		}
+	case "metapa":
+		score, ok := queryScore(domain, "metaPa", stringValue(request["metaViewPos"]))
+		if ok {
+			return score
+		}
+	case "foot":
+		if value := stringValue(player["foot"]); value != "" {
+			return value
+		}
+	case "expires":
+		if value := stringValue(player["expires"]); value != "" {
+			return value
+		}
+	case "status":
+		return strings.Join(stringValues(asSlice(domain["statusFlags"])), ", ")
+	case "growth":
+		if value, ok := historyGrowth(player, asSlice(history[idKey(player["id"])])); ok {
+			return value
+		}
+	case "valueBefore":
+		point := asSlice(history[idKey(player["id"])])
+		if len(point) > 2 {
+			if value, ok := domainNumber(point[2]); ok {
+				return value
+			}
+		}
+		return player["value"]
+	}
+	return nil
+}
+
+func bestPositionRank(player object, threshold any) int {
+	minimum := asFloat(threshold)
+	proficiency := asObject(player["posProficiency"])
+	if len(proficiency) > 0 {
+		best := 99
+		hasPassing := false
+		for pos, raw := range proficiency {
+			rank, known := positionRank[pos]
+			value, valid := domainNumber(raw)
+			if !known || !valid || value < minimum {
+				continue
+			}
+			hasPassing = true
+			if rank < best {
+				best = rank
+			}
+		}
+		if hasPassing {
+			return best
+		}
+		bestValue, bestPos := math.Inf(-1), 99
+		for pos, raw := range proficiency {
+			value, valid := domainNumber(raw)
+			rank, known := positionRank[pos]
+			if valid && known && value > bestValue {
+				bestValue, bestPos = value, rank
+			}
+		}
+		return bestPos
+	}
+	best := 99
+	for _, value := range asSlice(player["posArr"]) {
+		if rank, ok := positionRank[stringValue(value)]; ok && rank < best {
+			best = rank
+		}
+	}
+	return best
+}
+
+func queryScore(domain object, key, position string) (float64, bool) {
+	if domain == nil {
+		return 0, false
+	}
+	if position != "" {
+		return domainNumber(asObject(domain[key+"ByPosition"])[position])
+	}
+	return domainNumber(domain[key])
+}
+
+func interestLabel(value string) string {
+	levels := []string{"Not interested", "Low interest", "Persuadable", "Interested"}
+	if value == "" {
+		return "Unavailable"
+	}
+	if value == "Below -10000" {
+		return levels[0]
+	}
+	if value == "Already at club" {
+		return value
+	}
+	if !strings.HasPrefix(value, "Passed ") {
+		return "Unavailable"
+	}
+	threshold, err := strconv.Atoi(strings.TrimPrefix(value, "Passed "))
+	if err != nil {
+		return "Unavailable"
+	}
+	if threshold < -10000 || threshold != -10000 && threshold != -2000 && threshold != 0 && threshold != 5000 && threshold != 10000 && threshold != 30000 {
+		return "Unavailable"
+	}
+	switch {
+	case threshold >= 10000:
+		return levels[3]
+	case threshold >= 5000:
+		return levels[2]
+	default:
+		return levels[1]
+	}
+}
+
+func foldDomain(value string) string {
+	decomposed := norm.NFD.String(strings.ToLower(value))
+	var out strings.Builder
+	for _, r := range decomposed {
+		if !unicode.Is(unicode.Mn, r) {
+			out.WriteRune(r)
+		}
+	}
+	return out.String()
+}
+
+func compareDomainValues(left, right any) int {
+	leftNumber, leftIsNumber := domainNumber(left)
+	rightNumber, rightIsNumber := domainNumber(right)
+	if leftIsNumber && rightIsNumber {
+		switch {
+		case leftNumber < rightNumber:
+			return -1
+		case leftNumber > rightNumber:
+			return 1
+		default:
+			return 0
+		}
+	}
+	return strings.Compare(strings.ToLower(fmt.Sprint(left)), strings.ToLower(fmt.Sprint(right)))
+}
+
+func isEmptyValue(value any) bool {
+	return value == nil || value == ""
+}
+
+func firstDomain(first, fallback any) any {
+	if first != nil {
+		return first
+	}
+	return fallback
+}
+
+func valueOrText(value any, fallback string) any {
+	if value == nil || value == "" {
+		return fallback
+	}
+	return value
+}
+
+func valueOr(value any, fallback float64) float64 {
+	if number, ok := domainNumber(value); ok {
+		return number
+	}
+	return fallback
+}
+
+func parseIntDefault(value any, fallback float64) float64 {
+	if text, ok := value.(string); ok {
+		parsed, err := strconv.ParseInt(strings.TrimSpace(text), 10, 64)
+		if err == nil {
+			return float64(parsed)
+		}
+		return fallback
+	}
+	if number, ok := domainNumber(value); ok {
+		return math.Trunc(number)
+	}
+	return fallback
+}
+
+func stringSet(values []any) map[string]bool {
+	result := map[string]bool{}
+	for _, value := range values {
+		if text := stringValue(value); text != "" {
+			result[text] = true
+		}
+	}
+	return result
+}
+
+func stringValues(values []any) []string {
+	result := make([]string, 0, len(values))
+	for _, value := range values {
+		if text := stringValue(value); text != "" {
+			result = append(result, text)
+		} else if id, ok := domainNumber(value); ok {
+			result = append(result, strconv.FormatInt(int64(id), 10))
+		}
+	}
+	return result
+}
+
+func containsString(values []any, target string) bool {
+	for _, value := range values {
+		if stringValue(value) == target {
+			return true
+		}
+	}
+	return false
+}
+
+func idKey(value any) string {
+	if number, ok := domainNumber(value); ok {
+		return strconv.FormatInt(int64(number), 10)
+	}
+	return stringValue(value)
+}
+
+func contractExpiration(expires string) time.Time {
+	date, _ := time.Parse("2006-01-02", expires)
+	return date
+}

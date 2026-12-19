@@ -1,0 +1,8 @@
+.tools/
+/dist/
+src/**/bin/
+src/**/obj/
+research/
+src/frontend/node_modules/
+src/frontend/dist/
+src/icon_windows_amd64.syso

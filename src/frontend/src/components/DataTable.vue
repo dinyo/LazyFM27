@@ -1,0 +1,855 @@
+<script lang="ts">
+/** Column definition shared by every list view. */
+export interface Column {
+  key: string;
+  label: string;
+  align?: 'left' | 'right';
+  /** Default width in px, used until the user drags a column wider/narrower. */
+  width?: number;
+  format?: (value: any, row: any) => string;
+  sortValue?: (row: any) => unknown;
+  /** Optional cell tooltip, commonly used to explain an estimate's source. */
+  title?: (row: any) => string;
+  /** Freeze this column on the left (the name column). */
+  sticky?: boolean;
+  /** Hidden until the user enables it from the header menu. */
+  defHidden?: boolean;
+  /** Leading shortlist toggle column (★). No sort, resize, drag or hide. */
+  star?: boolean;
+}
+</script>
+
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import type { CSSProperties } from 'vue';
+import { applyFilters, saveShortlist, state } from '../stores/state';
+import { getAge, metaPaScore, metaScore, natsLabel } from '../lib/models';
+import { metricColorClass, type RankPopulation, type RankedMetric } from '../lib/rankings';
+import UiButton from './ui/UiButton.vue';
+import UiCheckbox from './ui/UiCheckbox.vue';
+import UiIcon from './ui/UiIcon.vue';
+
+interface Props {
+  columns: Column[];
+  rows: any[];
+  selectable?: boolean;
+  selectedIds?: Set<number>;
+  idKey?: string;
+  emptyText?: string;
+  storageKey?: string;
+  population?: RankPopulation;
+  externalOrder?: boolean;
+}
+
+const props = withDefaults(defineProps<Props>(), {
+  selectable: false,
+  selectedIds: () => new Set<number>(),
+  idKey: 'id',
+  emptyText: 'No matching rows.',
+  storageKey: 'default',
+  population: 'players',
+  externalOrder: false,
+});
+
+const emit = defineEmits<{
+  (e: 'row-click', row: any): void;
+  (e: 'update:selectedIds', ids: Set<number>): void;
+  (e: 'sort-change', key: string, direction: 1 | -1): void;
+}>();
+const usesGoListOrder = computed(() => {
+  state.dataReady;
+  return window.api?.host === 'wails' && props.storageKey !== 'clubs';
+});
+const externalOrderActive = computed(() => props.externalOrder || usesGoListOrder.value);
+
+const STAR_W = 34;
+const ROW_H = 30;
+
+/** Real data columns; the star column is rendered separately and never persisted. */
+const dataColumns = computed(() => props.columns.filter((c) => !c.star));
+
+// --- persisted column config ------------------------------------------------
+const cfgKey = computed(() => `fm27ms_colcfg_${props.storageKey}`);
+const widthKey = computed(() => `fm27ms_colw_${props.storageKey}`);
+
+function readJson<T>(key: string): T | null {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeJson(key: string, value: unknown): void {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    /* storage may be unavailable or full: never crash the table over it */
+  }
+}
+
+const savedOrder = ref<string[]>([]);
+const hiddenKeys = ref<Set<string>>(new Set());
+const colWidths = ref<Record<string, number>>({});
+
+/**
+ * Merge the persisted order with the incoming columns: drop unknown saved keys,
+ * insert new columns after their nearest known predecessor, keep everything else.
+ */
+function mergeOrder(columns: Column[], saved: string[]): string[] {
+  const keys = columns.map((c) => c.key);
+  const known = new Set(keys);
+  const order = saved.filter((k) => known.has(k));
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i];
+    if (order.includes(key)) continue;
+    let insertAt = -1;
+    for (let j = i - 1; j >= 0; j--) {
+      const at = order.indexOf(keys[j]);
+      if (at >= 0) {
+        insertAt = at + 1;
+        break;
+      }
+    }
+    if (insertAt < 0) {
+      insertAt = order.length;
+      for (let j = i + 1; j < keys.length; j++) {
+        const at = order.indexOf(keys[j]);
+        if (at >= 0) {
+          insertAt = at;
+          break;
+        }
+      }
+    }
+    order.splice(insertAt, 0, key);
+  }
+  return order;
+}
+
+function loadConfig(): void {
+  const saved = readJson<{ order?: unknown; hidden?: unknown }>(cfgKey.value);
+  const rawOrder = saved && Array.isArray(saved.order) ? saved.order.filter((k): k is string => typeof k === 'string') : null;
+  const keys = new Set(dataColumns.value.map((c) => c.key));
+  const hidden = new Set<string>();
+
+  if (rawOrder) {
+    savedOrder.value = rawOrder;
+    if (saved && Array.isArray(saved.hidden)) {
+      for (const key of saved.hidden) {
+        if (typeof key === 'string' && keys.has(key)) hidden.add(key);
+      }
+    }
+    // Columns configured for the first time follow their defHidden default.
+    for (const col of dataColumns.value) {
+      if (!rawOrder.includes(col.key) && col.defHidden) hidden.add(col.key);
+    }
+  } else {
+    savedOrder.value = dataColumns.value.map((c) => c.key);
+    for (const col of dataColumns.value) if (col.defHidden) hidden.add(col.key);
+  }
+  // The sticky name column can never be hidden.
+  for (const col of dataColumns.value) if (col.sticky) hidden.delete(col.key);
+  hiddenKeys.value = hidden;
+}
+
+function loadWidths(): void {
+  const saved = readJson<Record<string, unknown>>(widthKey.value);
+  const out: Record<string, number> = {};
+  if (saved && typeof saved === 'object') {
+    for (const [key, value] of Object.entries(saved)) {
+      if (typeof value === 'number' && Number.isFinite(value)) out[key] = Math.max(40, Math.round(value));
+    }
+  }
+  colWidths.value = out;
+}
+
+function saveConfig(): void {
+  const keys = new Set(dataColumns.value.map((c) => c.key));
+  writeJson(cfgKey.value, {
+    order: mergedOrder.value,
+    hidden: [...hiddenKeys.value].filter((k) => keys.has(k)),
+  });
+}
+
+function saveWidths(): void {
+  const keys = new Set(dataColumns.value.map((c) => c.key));
+  const clean: Record<string, number> = {};
+  for (const [key, value] of Object.entries(colWidths.value)) {
+    if (keys.has(key) && typeof value === 'number' && Number.isFinite(value)) clean[key] = value;
+  }
+  colWidths.value = clean;
+  writeJson(widthKey.value, clean);
+}
+
+loadConfig();
+loadWidths();
+watch(() => props.storageKey, () => {
+  loadConfig();
+  loadWidths();
+});
+
+// Columns introduced after the first load keep their defHidden default.
+watch(
+  () => props.columns.map((c) => c.key).join('|'),
+  () => {
+    const known = new Set(savedOrder.value);
+    const next = new Set(hiddenKeys.value);
+    for (const col of dataColumns.value) {
+      if (col.sticky) next.delete(col.key);
+      else if (!known.has(col.key) && col.defHidden) next.add(col.key);
+    }
+    hiddenKeys.value = next;
+  },
+);
+
+const mergedOrder = computed(() => mergeOrder(dataColumns.value, savedOrder.value));
+
+const columnsByKey = computed(() => new Map(dataColumns.value.map((c) => [c.key, c])));
+
+function columnByKey(key: string): Column | undefined {
+  return columnsByKey.value.get(key);
+}
+
+/** Visible columns in display order. Sticky columns are always pinned to the front. */
+const visibleColumns = computed<Column[]>(() => {
+  const byKey = new Map(dataColumns.value.map((c) => [c.key, c]));
+  const ordered = mergedOrder.value
+    .map((key) => byKey.get(key))
+    .filter((c): c is Column => Boolean(c))
+    .filter((c) => c.sticky || !hiddenKeys.value.has(c.key));
+  return [...ordered.filter((c) => c.sticky), ...ordered.filter((c) => !c.sticky)];
+});
+
+/** The optional leading shortlist star column, rendered separately from the data columns. */
+const starColumn = computed(() => props.columns.find((c) => c.star));
+
+function widthOf(col: Column): number {
+  return colWidths.value[col.key] ?? col.width ?? 120;
+}
+
+const totalWidth = computed(
+  () => visibleColumns.value.reduce((sum, col) => sum + widthOf(col), 0) + (starColumn.value ? STAR_W : 0),
+);
+
+const stickyLeft = computed(() => (starColumn.value ? STAR_W : 0));
+
+/** The star column is pinned at the far left; the name column clears it. */
+const starLeft = computed(() => 0);
+
+/** Sticky columns sit above the scrolling cells; the left offset clears the star column. */
+function stickyStyle(col: Column, z: number): CSSProperties {
+  return col.sticky ? { left: `${stickyLeft.value}px`, zIndex: z } : {};
+}
+
+function headerStyle(col: Column): CSSProperties {
+  return {
+    width: `${widthOf(col)}px`,
+    ...stickyStyle(col, 30),
+  };
+}
+
+const suppressTextSelection = ref(false);
+
+function preventSelectionOnModifiedClick(e: MouseEvent): void {
+  suppressTextSelection.value = e.shiftKey || e.ctrlKey || e.metaKey;
+  if (suppressTextSelection.value) e.preventDefault();
+}
+
+function clearTextSelectionSuppression(): void {
+  suppressTextSelection.value = false;
+}
+
+function cellStyle(col: Column): CSSProperties {
+  return {
+    maxWidth: `${widthOf(col)}px`,
+    ...stickyStyle(col, 10),
+  };
+}
+
+const colSpan = computed(() => visibleColumns.value.length + (starColumn.value ? 1 : 0));
+
+function isShortlisted(row: any, index: number): boolean {
+  return state.shortlist.has(rowId(row, index));
+}
+
+function toggleShortlist(row: any, index: number): void {
+  const id = rowId(row, index);
+  if (state.shortlist.has(id)) state.shortlist.delete(id);
+  else state.shortlist.add(id);
+  saveShortlist();
+}
+
+// --- sorting ---------------------------------------------------------------
+const sortKey = ref('');
+const sortDir = ref<1 | -1>(1);
+const collator = new Intl.Collator('en', { numeric: true });
+
+watch(
+  () => [usesGoListOrder.value, state.sortKey, state.sortDir] as const,
+  ([usesGoOrder]) => {
+    if (!usesGoOrder) return;
+    sortKey.value = state.sortKey;
+    sortDir.value = state.sortDir === 1 ? 1 : -1;
+  },
+  { immediate: true },
+);
+
+/**
+ * Cheap keys for columns whose value is derived from the row instead of stored
+ * under the column key. Avoids running the full cell formatter once per row.
+ */
+const derivedSort: Record<string, (row: any) => unknown> = {
+  age: (row) => getAge(row),
+  meta: (row) => metaScore(row),
+  metapa: (row) => metaPaScore(row),
+  nat: (row) => natsLabel(row),
+};
+
+/** One sort key per row, computed once per sort (never inside the comparator). */
+function sortValue(row: any, col: Column): unknown {
+  if (col.sortValue) {
+    try {
+      return col.sortValue(row);
+    } catch {
+      return null;
+    }
+  }
+  const value = row?.[col.key];
+  if (value != null) return value;
+  const derived = derivedSort[col.key];
+  if (derived) {
+    try {
+      return derived(row);
+    } catch {
+      return value;
+    }
+  }
+  if (!col.format) return value;
+  try {
+    return col.format(value, row);
+  } catch {
+    return value;
+  }
+}
+
+// Numeric check is cached per column definition; the rows reference guards
+// against a stale result when a different dataset arrives.
+const numericColCache = new WeakMap<Column, { rows: any[]; numeric: boolean }>();
+
+function isNumericCol(col: Column): boolean {
+  const cached = numericColCache.get(col);
+  if (cached && cached.rows === props.rows) return cached.numeric;
+  let numeric = false;
+  for (const row of props.rows) {
+    const value = row?.[col.key];
+    if (value == null) continue;
+    numeric = typeof value === 'number';
+    break;
+  }
+  numericColCache.set(col, { rows: props.rows, numeric });
+  return numeric;
+}
+
+function compareValues(a: unknown, b: unknown): number {
+  if (a == null && b == null) return 0;
+  if (a == null) return 1;
+  if (b == null) return -1;
+  if (typeof a === 'number' && typeof b === 'number') return a - b;
+  const an = typeof a === 'string' ? Number(a) : typeof a === 'number' ? a : NaN;
+  const bn = typeof b === 'string' ? Number(b) : typeof b === 'number' ? b : NaN;
+  if (Number.isFinite(an) && Number.isFinite(bn)) return an - bn;
+  return collator.compare(String(a), String(b));
+}
+
+function toggleSort(col: Column): void {
+  if (sortKey.value === col.key) {
+    sortDir.value = sortDir.value === 1 ? -1 : 1;
+  } else {
+    sortKey.value = col.key;
+    sortDir.value = isNumericCol(col) ? -1 : 1;
+  }
+  if (usesGoListOrder.value) {
+    state.sortKey = sortKey.value;
+    state.sortDir = sortDir.value;
+    applyFilters();
+  } else {
+    emit('sort-change', sortKey.value, sortDir.value);
+  }
+}
+
+function onHeaderClick(e: MouseEvent, col: Column): void {
+  if (suppressHeaderClick) return;
+  if ((e.target as HTMLElement | null)?.closest('.resize-grip')) return;
+  toggleSort(col);
+}
+
+function onHeaderKey(e: KeyboardEvent, col: Column): void {
+  if (e.key === 'Enter' || e.key === ' ') {
+    e.preventDefault();
+    toggleSort(col);
+  }
+}
+
+function ariaSort(key: string): 'ascending' | 'descending' | 'none' {
+  if (sortKey.value !== key) return 'none';
+  return sortDir.value === 1 ? 'ascending' : 'descending';
+}
+
+/**
+ * Keep the virtual table virtual. TanStack's row model creates one wrapper per
+ * row before the window can slice it, which is needlessly expensive for the
+ * 78k-row player dump. The store already provides the default ordering; only
+ * build a sorted copy after the user explicitly clicks a column.
+ */
+const sortedRows = computed(() => {
+  const rows = props.rows;
+  if (externalOrderActive.value) return rows;
+  const key = sortKey.value;
+  if (!key) return rows;
+  const col = columnByKey(key);
+  if (!col || rows.length < 2) return rows;
+
+  const indexed = rows.map((row, index) => ({
+    row,
+    index,
+    value: sortValue(row, col),
+  }));
+  const direction = sortDir.value;
+  indexed.sort((a, b) => compareValues(a.value, b.value) * direction || a.index - b.index);
+  return indexed.map((entry) => entry.row);
+});
+
+// --- column resizing -------------------------------------------------------
+let cleanupResize: (() => void) | null = null;
+// A resize drag must not be interpreted as a header click (sort).
+let suppressHeaderClick = false;
+const isResizing = ref(false);
+
+function startResize(e: MouseEvent, col: Column): void {
+  e.preventDefault();
+  e.stopPropagation();
+  cleanupResize?.();
+  suppressHeaderClick = true;
+  isResizing.value = true;
+  const startX = e.clientX;
+  const startW = widthOf(col);
+
+  const move = (ev: MouseEvent) => {
+    const width = Math.max(40, Math.round(startW + ev.clientX - startX));
+    colWidths.value = { ...colWidths.value, [col.key]: width };
+  };
+  const up = () => {
+    document.removeEventListener('mousemove', move);
+    document.removeEventListener('mouseup', up);
+    cleanupResize = null;
+    isResizing.value = false;
+    saveWidths();
+    // The click that ends the drag lands after mouseup; clear the guard afterwards.
+    window.setTimeout(() => (suppressHeaderClick = false), 0);
+  };
+
+  document.addEventListener('mousemove', move);
+  document.addEventListener('mouseup', up);
+  cleanupResize = () => {
+    document.removeEventListener('mousemove', move);
+    document.removeEventListener('mouseup', up);
+    suppressHeaderClick = false;
+    isResizing.value = false;
+    cleanupResize = null;
+  };
+}
+
+// --- column reordering -----------------------------------------------------
+const dragKey = ref('');
+const dropKey = ref('');
+
+function onDragStart(e: DragEvent, col: Column): void {
+  if (col.sticky) {
+    e.preventDefault();
+    return;
+  }
+  dragKey.value = col.key;
+  if (e.dataTransfer) {
+    e.dataTransfer.setData('text/plain', col.key);
+    e.dataTransfer.effectAllowed = 'move';
+  }
+}
+
+function onDragOver(e: DragEvent, col: Column): void {
+  e.preventDefault();
+  if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+  dropKey.value = col.key;
+}
+
+function onDragLeave(col: Column): void {
+  if (dropKey.value === col.key) dropKey.value = '';
+}
+
+function onDragEnd(): void {
+  dragKey.value = '';
+  dropKey.value = '';
+}
+
+function onDrop(e: DragEvent, col: Column): void {
+  e.preventDefault();
+  const fromKey = e.dataTransfer?.getData('text/plain') || dragKey.value;
+  onDragEnd();
+  if (!fromKey || fromKey === col.key) return;
+  const from = dataColumns.value.find((c) => c.key === fromKey);
+  if (!from || from.sticky) return;
+
+  const order = mergedOrder.value.slice();
+  const fi = order.indexOf(fromKey);
+  if (fi < 0) return;
+  order.splice(fi, 1);
+  // Dropping onto the sticky name column appends to the end (it stays pinned front).
+  if (col.sticky) {
+    order.push(fromKey);
+  } else {
+    const ti = order.indexOf(col.key);
+    if (ti < 0) return;
+    order.splice(ti, 0, fromKey);
+  }
+  savedOrder.value = order;
+  saveConfig();
+}
+
+// --- header column menu ----------------------------------------------------
+const menuOpen = ref(false);
+const menuPos = ref({ x: 0, y: 0 });
+const menuEl = ref<HTMLElement | null>(null);
+const MENU_W = 210;
+
+function openMenu(e: MouseEvent): void {
+  const estimatedH = Math.min(380, dataColumns.value.length * 26 + 70);
+  menuPos.value = {
+    x: Math.max(4, Math.min(e.clientX, window.innerWidth - MENU_W - 8)),
+    y: Math.max(4, Math.min(e.clientY, window.innerHeight - estimatedH - 8)),
+  };
+  menuOpen.value = true;
+}
+
+function closeMenu(): void {
+  menuOpen.value = false;
+}
+
+function onToggleColumn(key: string, checked: boolean): void {
+  const col = columnByKey(key);
+  if (!col || col.sticky) return;
+  const next = new Set(hiddenKeys.value);
+  if (checked) next.delete(col.key);
+  else next.add(col.key);
+  hiddenKeys.value = next;
+  saveConfig();
+}
+
+function resetColumns(): void {
+  savedOrder.value = dataColumns.value.map((c) => c.key);
+  hiddenKeys.value = new Set(dataColumns.value.filter((c) => c.defHidden && !c.sticky).map((c) => c.key));
+  saveConfig();
+  closeMenu();
+}
+
+function onDocPointer(e: MouseEvent): void {
+  if (!menuOpen.value) return;
+  if (menuEl.value && !menuEl.value.contains(e.target as Node)) closeMenu();
+}
+
+function onDocKey(e: KeyboardEvent): void {
+  if (e.key === 'Escape') closeMenu();
+}
+
+// --- scroll windowing (one small slice, no virtualization library) ---------
+const OVERSCAN = 8;
+const scroller = ref<HTMLElement | null>(null);
+const scrollTop = ref(0);
+const viewportH = ref(480);
+
+const start = computed(() => Math.max(0, Math.floor(scrollTop.value / ROW_H) - OVERSCAN));
+const end = computed(() =>
+  Math.min(sortedRows.value.length, start.value + Math.ceil(viewportH.value / ROW_H) + OVERSCAN * 2),
+);
+const slice = computed(() => sortedRows.value.slice(start.value, end.value));
+const padTop = computed(() => start.value * ROW_H);
+const padBottom = computed(() => Math.max(0, sortedRows.value.length - end.value) * ROW_H);
+
+function onScroll(e: Event): void {
+  scrollTop.value = (e.target as HTMLElement).scrollTop;
+}
+
+watch(
+  () => props.rows,
+  () => {
+    scrollTop.value = 0;
+    if (scroller.value) scroller.value.scrollTop = 0;
+  },
+);
+
+let resizeObserver: ResizeObserver | null = null;
+onMounted(() => {
+  if (scroller.value) {
+    viewportH.value = scroller.value.clientHeight || viewportH.value;
+    resizeObserver = new ResizeObserver((entries) => {
+      const height = entries[0]?.contentRect.height;
+      if (height) viewportH.value = height;
+    });
+    resizeObserver.observe(scroller.value);
+  }
+  document.addEventListener('mousedown', onDocPointer, true);
+  document.addEventListener('keydown', onDocKey);
+  document.addEventListener('mouseup', clearTextSelectionSuppression);
+  window.addEventListener('blur', clearTextSelectionSuppression);
+});
+onBeforeUnmount(() => {
+  resizeObserver?.disconnect();
+  resizeObserver = null;
+  cleanupResize?.();
+  document.removeEventListener('mousedown', onDocPointer, true);
+  document.removeEventListener('keydown', onDocKey);
+  document.removeEventListener('mouseup', clearTextSelectionSuppression);
+  window.removeEventListener('blur', clearTextSelectionSuppression);
+});
+
+// --- selection & row click -------------------------------------------------
+const anchorIndex = ref<number | null>(null);
+
+function rowId(row: any, index: number): number {
+  const value = row?.[props.idKey];
+  return typeof value === 'number' ? value : index;
+}
+
+function onRowClick(e: MouseEvent, row: any, index: number): void {
+  if (props.selectable) {
+    const id = rowId(row, index);
+    if (e.shiftKey && anchorIndex.value != null) {
+      // Shift extends from the anchor; Ctrl/Cmd also held keeps the previous range.
+      const next = new Set(e.ctrlKey || e.metaKey ? props.selectedIds : []);
+      const lo = Math.min(anchorIndex.value, index);
+      const hi = Math.max(anchorIndex.value, index);
+      for (let j = lo; j <= hi; j++) {
+        const rangeRow = sortedRows.value[j];
+        if (rangeRow) next.add(rowId(rangeRow, j));
+      }
+      emit('update:selectedIds', next);
+      state.selected = row;
+      emit('row-click', row);
+      e.preventDefault();
+      return;
+    }
+    if (e.ctrlKey || e.metaKey) {
+      const next = new Set(props.selectedIds);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      emit('update:selectedIds', next);
+      anchorIndex.value = index;
+      state.selected = row;
+      emit('row-click', row);
+      return;
+    }
+    emit('update:selectedIds', new Set([id]));
+    anchorIndex.value = index;
+  }
+  state.selected = row;
+  emit('row-click', row);
+}
+
+// --- cell rendering --------------------------------------------------------
+function safeText(value: unknown): string {
+  if (value == null || value === '') return '—';
+  if (typeof value === 'number') return Number.isFinite(value) ? String(value) : '—';
+  if (typeof value === 'string') return value;
+  if (typeof value === 'boolean') return value ? 'Yes' : '—';
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? '—' : value.toLocaleDateString();
+  if (Array.isArray(value)) {
+    const parts = value.map((item) => safeText(item)).filter((part) => part !== '—');
+    return parts.length ? parts.join(', ') : '—';
+  }
+  if (typeof value === 'object') {
+    try {
+      const json = JSON.stringify(value);
+      return json && json !== '{}' ? json : '—';
+    } catch {
+      return '—';
+    }
+  }
+  return String(value);
+}
+
+function cellText(col: Column, row: any): string {
+  if (!col.format) return safeText(row?.[col.key]);
+  try {
+    return safeText(col.format(row?.[col.key], row));
+  } catch {
+    return '—';
+  }
+}
+
+function metricClass(col: Column, row: any): string {
+  if (col.key !== 'ca' && col.key !== 'pa' && col.key !== 'meta' && col.key !== 'metapa') return '';
+  return metricColorClass(col.key as RankedMetric, row, props.population);
+}
+
+const menuStyle = computed<CSSProperties>(() => ({
+  left: `${menuPos.value.x}px`,
+  top: `${menuPos.value.y}px`,
+  width: `${MENU_W}px`,
+}));
+</script>
+
+<template>
+  <div class="flex min-h-0 flex-1 flex-col">
+    <div
+      ref="scroller"
+      class="min-h-0 flex-1 overflow-auto rounded-md border border-slate-700 bg-slate-900"
+      @scroll.passive="onScroll"
+    >
+      <table
+        class="select-text border-collapse text-xs"
+        :class="{ 'select-none': suppressTextSelection }"
+        :style="{ width: totalWidth + 'px' }"
+      >
+        <thead class="text-slate-400">
+          <tr title="Right-click for columns" @contextmenu.prevent="openMenu">
+            <th
+              v-if="starColumn"
+              class="sticky left-0 top-0 z-30 border-b border-r border-slate-700 bg-slate-800 px-0 py-1.5 text-center"
+              :style="{ left: starLeft + 'px', width: STAR_W + 'px', zIndex: 31 }"
+              title="Click a star to add/remove from shortlist"
+            >
+               <UiIcon name="star" size="0.9rem" />
+            </th>
+            <th
+              v-for="col in visibleColumns"
+              :key="col.key"
+              role="button"
+              :tabindex="0"
+              :aria-sort="ariaSort(col.key)"
+              :draggable="!col.sticky && !isResizing"
+               class="group sticky top-0 cursor-pointer select-none overflow-hidden whitespace-nowrap border-b border-slate-700 bg-slate-800 px-2 py-1.5 font-medium"
+               :class="[
+                 col.sticky ? 'left-0 z-30 border-r' : 'z-20',
+                 col.align === 'right' ? 'text-right' : '',
+                 col.key === sortKey ? 'text-emerald-300' : '',
+                dragKey === col.key ? 'opacity-50' : '',
+                dropKey === col.key && dragKey !== col.key ? 'bg-white/10' : '',
+              ]"
+              :style="headerStyle(col)"
+              @click="onHeaderClick($event, col)"
+              @keydown.enter="onHeaderKey($event, col)"
+              @keydown.space="onHeaderKey($event, col)"
+              @dragstart="onDragStart($event, col)"
+              @dragover="onDragOver($event, col)"
+              @dragleave="onDragLeave(col)"
+              @drop="onDrop($event, col)"
+              @dragend="onDragEnd"
+            >
+              <span class="block truncate">
+                 {{ col.label }}
+                 <UiIcon
+                   v-if="col.key === sortKey"
+                   :name="sortDir === 1 ? 'chevron-up' : 'chevron-down'"
+                   size="0.8em"
+                   class="ml-1 inline-block"
+                 />
+              </span>
+              <span
+                class="resize-grip absolute right-0 top-0 h-full w-1.5 cursor-col-resize hover:bg-emerald-400/40"
+                draggable="false"
+                title="Drag to resize"
+                @mousedown="startResize($event, col)"
+                @click.stop
+                @dragstart.stop.prevent
+              ></span>
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-if="padTop > 0" :style="{ height: padTop + 'px' }" aria-hidden="true">
+            <td :colspan="colSpan"></td>
+          </tr>
+          <tr
+            v-for="(row, i) in slice"
+            :key="rowId(row, start + i)"
+            class="cursor-pointer select-text hover:bg-white/5"
+            :class="[
+              selectedIds.has(rowId(row, start + i)) ? 'bg-emerald-400/15' : '',
+              row === state.selected ? 'is-selected bg-emerald-400/10' : '',
+            ]"
+            :style="{ height: ROW_H + 'px' }"
+            @mousedown="preventSelectionOnModifiedClick"
+            @click="onRowClick($event, row, start + i)"
+          >
+            <td
+              v-if="starColumn"
+              class="sticky left-0 cursor-pointer bg-slate-900 px-0 text-center"
+              :style="{ left: starLeft + 'px', zIndex: 11, width: STAR_W + 'px' }"
+              @click.stop="toggleShortlist(row, start + i)"
+            >
+              <span
+                class="text-base"
+                :class="isShortlisted(row, start + i) ? 'text-amber-300' : 'text-slate-500 hover:text-amber-300'"
+              >
+                 <UiIcon
+                   :name="isShortlisted(row, start + i) ? 'star-filled' : 'star'"
+                   size="0.95rem"
+                 />
+              </span>
+            </td>
+            <td
+              v-for="col in visibleColumns"
+              :key="col.key"
+                class="overflow-hidden text-ellipsis whitespace-nowrap px-2"
+                :class="[
+                  col.sticky ? 'sticky border-r border-slate-700 bg-slate-900' : '',
+                  col.align === 'right' ? 'text-right tabular-nums' : '',
+                  metricClass(col, row),
+                ]"
+              :style="cellStyle(col)"
+              :title="col.title?.(row)"
+            >
+              {{ cellText(col, row) }}
+            </td>
+          </tr>
+          <tr v-if="padBottom > 0" :style="{ height: padBottom + 'px' }" aria-hidden="true">
+            <td :colspan="colSpan"></td>
+          </tr>
+        </tbody>
+      </table>
+      <div v-if="!rows.length" class="p-6 text-center text-slate-400">{{ emptyText }}</div>
+    </div>
+
+    <div
+      v-if="menuOpen"
+      ref="menuEl"
+        class="fixed z-50 max-h-[70vh] overflow-y-auto rounded-md border border-slate-700 bg-slate-900 py-1 text-xs shadow-lg shadow-black/40"
+      :style="menuStyle"
+      @contextmenu.prevent
+    >
+      <div class="px-2 py-1 text-xs uppercase tracking-wide text-slate-400">Columns</div>
+      <label
+        v-for="col in mergedOrder"
+        :key="col"
+        class="flex cursor-pointer items-center gap-2 px-2 py-1 hover:bg-white/5"
+        :class="{ 'cursor-not-allowed opacity-50': Boolean(columnByKey(col)?.sticky) }"
+      >
+        <UiCheckbox
+          :model-value="!hiddenKeys.has(col)"
+          :disabled="Boolean(columnByKey(col)?.sticky)"
+          :aria-label="`Show ${columnByKey(col)?.label ?? col}`"
+          @update:model-value="onToggleColumn(col, Boolean($event))"
+        />
+        <span class="truncate">{{ columnByKey(col)?.label ?? col }}</span>
+      </label>
+      <div class="mt-1 border-t border-slate-700 px-1 pt-1">
+        <UiButton
+          variant="ghost"
+          class="w-full justify-start text-left"
+          @click="resetColumns"
+        >
+          Reset columns
+        </UiButton>
+      </div>
+    </div>
+  </div>
+</template>

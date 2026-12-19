@@ -1,0 +1,79 @@
+/// <reference types="vite/client" />
+
+declare module '*.vue' {
+  import type { DefineComponent } from 'vue';
+  const component: DefineComponent<{}, {}, any>;
+  export default component;
+}
+
+interface DumpStatus {
+  state: string;
+  players?: number;
+  staff?: number;
+  at?: string;
+  progress?: number;
+  phase?: string;
+  error?: string;
+}
+
+interface HolidayDashboard {
+  ready?: boolean;
+  dllStatus?: string;
+  configFound?: boolean;
+  installer?: boolean;
+  folder: string | null;
+  credit: boolean;
+  running: boolean;
+  loaderInstalled: boolean;
+  installedVersion: string | null;
+  updateAvailable: boolean;
+  payloadAvailable: boolean;
+  startupError: string | null;
+}
+
+interface AppApi {
+  host: 'wails' | 'tauri';
+  holiday: {
+    dashboard(): Promise<HolidayDashboard>;
+    browse(): Promise<string | null>;
+    setCredit(enabled: boolean): Promise<string>;
+    installPlugin(): Promise<string>;
+    installLoader(): Promise<string>;
+  };
+  checkInterest(ids: number[], club: string): Promise<Record<number, { transfer: string; loan: string }>>;
+  status(): Promise<{ dataDir: string; hasDump: boolean; dumpSize: number | null; reader: DumpStatus | null; revision?: number }>;
+  loadDump(): Promise<{ ok: boolean; id: number }>;
+  loadSnapshot?(preset?: Record<string, any>): Promise<any>;
+  setDomainPreset?(preset: Record<string, any>): Promise<Record<string, any>>;
+  setDomainHistory?(history: Record<string, any>): Promise<Record<string, any>>;
+  playerDomainDetails?(ids: (number | string)[]): Promise<Record<string, Record<string, any>>>;
+  applyDomainFilters?(request: Record<string, any>): Promise<(number | string)[]>;
+  calculateBestXI?(request: Record<string, any>): Promise<Record<string, any>>;
+  domainRankValues?(request: Record<string, any>): Promise<number[]>;
+  calculateSquadAnalysis?(request: Record<string, any>): Promise<Record<string, any>>;
+  filterDomainClubs?(request: Record<string, any>): Promise<(number | string)[]>;
+  domainClubFacets?(): Promise<Record<string, any>>;
+  calculateComparisonRows?(request: Record<string, any>): Promise<Record<string, any>>;
+  onDumpBegin(cb: (id: number) => void): () => void;
+  onDumpChunk(cb: (chunk: ArrayBuffer, received: number, total: number, id: number) => void): () => void;
+  onDumpEnd(cb: (ok: boolean, id: number) => void): () => void;
+  dumpAck(id: number): void;
+  scanGame(): Promise<{ started: boolean }>;
+  loadGameShortlist(): Promise<{ ok: boolean; ids?: number[]; gameVersion?: string | null; error?: string }>;
+  fmStatus(): Promise<{ running: boolean }>;
+  diagnostics(): Promise<string>;
+  clearData(): Promise<{ ok: boolean; removed?: string[]; error?: string }>;
+  scanConfig(): Promise<{ db: string }>;
+  setScanConfig(db: string): Promise<{ db: string }>;
+  exportFmf(name: string, ids: number[]): Promise<number[]>;
+  importFmf(): Promise<{ name: string; ids: number[] } | null>;
+  historyAdd(manager: string, gameDate: string, players: any[]): Promise<any>;
+  historyDeltas(manager: string, since?: string): Promise<any>;
+  historySeries(uid: number, manager: string): Promise<any>;
+  historyClear(manager: string, gameDate?: string): Promise<any>;
+}
+
+interface Window {
+  api: AppApi;
+  __lazyfmDomainPreset?: Record<string, any>;
+}

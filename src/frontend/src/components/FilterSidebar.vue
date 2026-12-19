@@ -5,7 +5,8 @@ import UiCheckbox from './ui/UiCheckbox.vue';
 import UiSelect from './ui/UiSelect.vue';
 import UiButton from './ui/UiButton.vue';
 import UiIcon from './ui/UiIcon.vue';
-import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onDeactivated, reactive, ref, watch } from 'vue';
+import { activeWatch } from '../lib/activeWatch';
 import { state, applyFilters, loadHistory } from '../stores/state';
 import {
   META_POSITIONS,
@@ -36,10 +37,10 @@ const props = defineProps<{ mode: 'players' | 'myplayer' | 'shortlist' | 'staff'
 const checking = ref(false);
 const reports = ref<string[]>([]);
 const progress = ref('');
-watch(() => state.interestKind, () => {
+activeWatch(watch(() => state.interestKind, () => {
   reports.value = [];
   applyFilters();
-});
+}));
 let generation = 0;
 function stopChecks() {
   generation++;
@@ -93,6 +94,78 @@ const f = state.filters;
 type SavedFilter = { name: string; filters: Record<string, unknown>; metaViewPos: string | null; histPeriod?: string };
 const savedFilters = ref<SavedFilter[]>([]);
 const selectedPreset = ref('');
+const advancedOpen = ref(false);
+type AttributeFilterDraft = { k: string; min: string; max: string };
+const staffMode = computed(() => props.mode === 'staff');
+
+const PLAYER_ATTRIBUTE_SECTIONS = [
+  { label: 'Goalkeeping', keys: ['AerialReach', 'CommandOfArea', 'Communication', 'Eccentricity', 'FirstTouch', 'Handling', 'Kicking', 'OneOnOnes', 'Passing', 'Punching', 'Reflexes', 'RushingOut', 'Throwing', 'Technique'] },
+  { label: 'Technical', keys: ['Crossing', 'Dribbling', 'Finishing', 'FirstTouch', 'Heading', 'LongShots', 'Marking', 'Passing', 'Tackling', 'Technique'] },
+  { label: 'Mental', keys: ['Aggression', 'Anticipation', 'Bravery', 'Composure', 'Concentration', 'Decisions', 'Determination', 'Flair', 'Leadership', 'OffTheBall', 'Positioning', 'Teamwork', 'Vision', 'WorkRate'] },
+  { label: 'Physical', keys: ['Acceleration', 'Agility', 'Balance', 'JumpingReach', 'NaturalFitness', 'Pace', 'Stamina', 'Strength'] },
+  { label: 'Set pieces', keys: ['Corners', 'FreeKicks', 'PenaltyTaking', 'LongThrows'] },
+  { label: 'Hidden', keys: ['Consistency', 'ImportantMatches', 'Versatility', 'InjuryProneness', 'Dirtiness'] },
+  { label: 'Personality', keys: ['Ambition', 'Professionalism', 'Loyalty', 'Pressure', 'Temperament', 'Sportsmanship', 'Adaptability', 'Controversy'] },
+];
+const allKnownAttributeKeys = new Set(PLAYER_ATTRIBUTE_SECTIONS.flatMap((section) => section.keys));
+const attributeOptions = computed(() => {
+  const sample = (staffMode.value ? state.staff : state.players).find((row) =>
+    row?.attrs && typeof row.attrs === 'object' && Object.keys(row.attrs).length,
+  );
+  const attributes = sample?.attrs && typeof sample.attrs === 'object' ? sample.attrs : {};
+  return Object.keys(attributes)
+    .filter((key) => typeof attributes[key] === 'number')
+    .sort((a, b) => a.localeCompare(b));
+});
+const attributeGroups = computed(() => {
+  const grouped = PLAYER_ATTRIBUTE_SECTIONS.map((section) => ({
+    label: section.label,
+    keys: section.keys,
+  }));
+  const ungrouped = attributeOptions.value.filter((key) => !allKnownAttributeKeys.has(key));
+  if (ungrouped.length) grouped.push({ label: 'Other', keys: ungrouped });
+  return grouped;
+});
+const attributeLabels: Record<string, string> = {
+  Acceleration: 'Acceleration', Agility: 'Agility', Anticipation: 'Anticipation',
+  Balance: 'Balance', Bravery: 'Bravery', Composure: 'Composure', Concentration: 'Concentration',
+  Crossing: 'Crossing', Decisions: 'Decisions', Dribbling: 'Dribbling', Finishing: 'Finishing',
+  FirstTouch: 'First touch', Heading: 'Heading', Marking: 'Marking', Passing: 'Passing',
+  Pace: 'Pace', Positioning: 'Positioning', Stamina: 'Stamina', Strength: 'Strength',
+  Tackling: 'Tackling', Technique: 'Technique', Vision: 'Vision', WorkRate: 'Work rate',
+};
+const attributeLabel = (key: string) => attributeLabels[key] || key.replace(/([a-z])([A-Z])/g, '$1 $2');
+
+function attributeDraftsFrom(value: unknown): AttributeFilterDraft[] {
+  const criteria = Array.isArray(value) ? value : [];
+  const saved = new Map<string, any>(
+    criteria
+      .filter((item: any) => item && typeof item.k === 'string')
+      .map((item: any) => [item.k, item]),
+  );
+  const keys = new Set([
+    ...allKnownAttributeKeys,
+    ...attributeOptions.value,
+    ...saved.keys(),
+  ]);
+  return [...keys].map((key) => {
+    const range = saved.get(key);
+    return {
+      k: key,
+      min: range?.min == null ? '0' : String(range.min),
+      max: range?.max == null ? '20' : String(range.max),
+    };
+  });
+}
+
+function attributeDraft(key: string): AttributeFilterDraft {
+  let draft = filters.advF.find((item) => item.k === key);
+  if (!draft) {
+    draft = { k: key, min: '0', max: '20' };
+    filters.advF.push(draft);
+  }
+  return draft;
+}
 
 function presetStorageKey(): string {
   return `fm27ms_filter_presets_${state.mode}`;
@@ -131,6 +204,8 @@ const filters = reactive({
   ageMin: String(f.ageMin ?? 0),
   // 999 / 99 are "no upper bound" sentinels; show an empty box instead.
   ageMax: f.ageMax === 99 ? '' : String(f.ageMax ?? ''),
+  heightMin: String(f.heightMin ?? 0),
+  heightMax: f.heightMax === 999 ? '' : String(f.heightMax ?? ''),
   caMin: String(f.caMin ?? 0),
   caMax: f.caMax === 999 ? '' : String(f.caMax ?? ''),
   paMin: String(f.paMin ?? 0),
@@ -139,22 +214,33 @@ const filters = reactive({
   metaMax: f.metaMax === 99 ? '' : String(f.metaMax ?? ''),
   metaPaMin: String(f.metaPaMin ?? 0),
   metaPaMax: f.metaPaMax === 99 ? '' : String(f.metaPaMax ?? ''),
+  foot: String(f.foot ?? ''),
+  valueMin: f.valueMin == null ? '' : String(f.valueMin),
+  valueMax: f.valueMax == null ? '' : String(f.valueMax),
+  feeMin: f.feeMin == null ? '' : String(f.feeMin),
+  feeMax: f.feeMax == null ? '' : String(f.feeMax),
+  wageMin: f.wageMin == null ? '' : String(f.wageMin),
+  wageMax: f.wageMax == null ? '' : String(f.wageMax),
   nat: String(f.nat ?? ''),
   div: String(f.div ?? ''),
   gender: String(f.gender ?? ''),
-  transferStatus: String(f.transferStatus ?? ''),
-  contract: String(f.contract ?? ''),
+  transferStatus: String(f.transferStatus || (f.listedOnly ? 'any' : '')),
+  contract: String(f.contract || (f.freeOnly ? 'free' : '')),
   staffRole: String(f.staffRole ?? ''),
   euOnly: Boolean(f.euOnly),
   recruitableOnly: f.recruitableOnly !== false,
   shortlistOnly: Boolean(f.shortlistOnly),
   myClubOnly: Boolean(f.myClubOnly),
-  freeOnly: Boolean(f.freeOnly),
-  listedOnly: Boolean(f.listedOnly),
+  freeOnly: false,
+  listedOnly: false,
+  setForReleaseOnly: Boolean(f.setForReleaseOnly),
+  notForSaleOnly: Boolean(f.notForSaleOnly),
+  loanStatus: f.loanStatus || ((f as any).onLoanOnly ? 'loan' : ''),
   gameInterest: String(f.gameInterest ?? ''),
   growthMin: f.growthMin == null ? '' : String(f.growthMin),
   growthMax: f.growthMax == null ? '' : String(f.growthMax),
   newOnly: Boolean(f.newOnly),
+  advF: attributeDraftsFrom(f.advF),
 });
 
 // Store-driven controls outside this sidebar (for example filter chips) can
@@ -166,6 +252,8 @@ function readDraftFromStore() {
     posMinProf: String(f.posMinProf ?? 15),
     ageMin: String(f.ageMin ?? 0),
     ageMax: f.ageMax === 99 ? '' : String(f.ageMax ?? ''),
+    heightMin: String(f.heightMin ?? 0),
+    heightMax: f.heightMax === 999 ? '' : String(f.heightMax ?? ''),
     caMin: String(f.caMin ?? 0),
     caMax: f.caMax === 999 ? '' : String(f.caMax ?? ''),
     paMin: String(f.paMin ?? 0),
@@ -174,22 +262,33 @@ function readDraftFromStore() {
     metaMax: f.metaMax === 99 ? '' : String(f.metaMax ?? ''),
     metaPaMin: String(f.metaPaMin ?? 0),
     metaPaMax: f.metaPaMax === 99 ? '' : String(f.metaPaMax ?? ''),
+    foot: String(f.foot ?? ''),
+    valueMin: f.valueMin == null ? '' : String(f.valueMin),
+    valueMax: f.valueMax == null ? '' : String(f.valueMax),
+    feeMin: f.feeMin == null ? '' : String(f.feeMin),
+    feeMax: f.feeMax == null ? '' : String(f.feeMax),
+    wageMin: f.wageMin == null ? '' : String(f.wageMin),
+    wageMax: f.wageMax == null ? '' : String(f.wageMax),
     nat: String(f.nat ?? ''),
     div: String(f.div ?? ''),
     gender: String(f.gender ?? ''),
-    transferStatus: String(f.transferStatus ?? ''),
-    contract: String(f.contract ?? ''),
+    transferStatus: String(f.transferStatus || (f.listedOnly ? 'any' : '')),
+    contract: String(f.contract || (f.freeOnly ? 'free' : '')),
     staffRole: String(f.staffRole ?? ''),
     euOnly: Boolean(f.euOnly),
     recruitableOnly: f.recruitableOnly !== false,
     shortlistOnly: Boolean(f.shortlistOnly),
     myClubOnly: Boolean(f.myClubOnly),
-    freeOnly: Boolean(f.freeOnly),
-    listedOnly: Boolean(f.listedOnly),
+    freeOnly: false,
+    listedOnly: false,
+    setForReleaseOnly: Boolean(f.setForReleaseOnly),
+    notForSaleOnly: Boolean(f.notForSaleOnly),
+    loanStatus: f.loanStatus || ((f as any).onLoanOnly ? 'loan' : ''),
     gameInterest: String(f.gameInterest ?? ''),
     growthMin: f.growthMin == null ? '' : String(f.growthMin),
     growthMax: f.growthMax == null ? '' : String(f.growthMax),
     newOnly: Boolean(f.newOnly),
+    advF: attributeDraftsFrom(f.advF),
   };
 }
 
@@ -202,8 +301,7 @@ function syncDraftFromStore(): void {
     const nextValue = next[key];
     const changed = Array.isArray(nextValue)
       ? !Array.isArray(previousValue) ||
-        nextValue.length !== previousValue.length ||
-        nextValue.some((value, index) => value !== previousValue[index])
+        JSON.stringify(nextValue) !== JSON.stringify(previousValue)
       : nextValue !== previousValue;
     if (!committing && changed) {
       // Keep externally changed fields in sync without discarding unrelated
@@ -214,13 +312,19 @@ function syncDraftFromStore(): void {
   lastStoreDraft = next;
 }
 
-watch(
+activeWatch(watch(
   f,
   syncDraftFromStore,
   { deep: true, flush: 'sync' },
-);
+));
+activeWatch(watch(
+  attributeOptions,
+  () => {
+    filters.advF = attributeDraftsFrom(filters.advF);
+  },
+  { flush: 'sync' },
+));
 
-const staffMode = computed(() => props.mode === 'staff');
 const historyReady = computed(
   () => !!state.hist && state.hist.dates.length >= 2 && state.hist.map.size > 0,
 );
@@ -329,6 +433,11 @@ const transferOptions = [
   { value: 'loan', label: 'For loan' },
   { value: 'any', label: 'Either' },
 ];
+const loanStatusOptions = [
+  { value: '', label: '-' },
+  { value: 'loan', label: 'On loan' },
+  { value: 'notLoan', label: 'Not on loan' },
+];
 const contractOptions = [
   { value: '', label: 'All' },
   { value: 'free', label: 'Free agent' },
@@ -345,6 +454,19 @@ function num(value: unknown, fallback: number): number {
   return text.trim() !== '' && Number.isFinite(n) ? n : fallback;
 }
 
+function optionalNum(value: unknown): number | null {
+  const text = String(value ?? '').trim();
+  if (!text) return null;
+  const parsed = Number(text);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function isAttributeRangeActive(item: AttributeFilterDraft): boolean {
+  const min = optionalNum(item.min);
+  const max = optionalNum(item.max);
+  return (min != null && min > 0) || (max != null && max < 20);
+}
+
 function clampInt(value: unknown, fallback: number, min: number, max: number): number {
   const text = String(value ?? '').trim();
   const parsed = text === '' ? fallback : Number.parseInt(text, 10);
@@ -352,6 +474,11 @@ function clampInt(value: unknown, fallback: number, min: number, max: number): n
 }
 
 let commitTimer = 0;
+onDeactivated(() => {
+  window.clearTimeout(commitTimer);
+  stopChecks();
+});
+onBeforeUnmount(() => window.clearTimeout(commitTimer));
 
 /** Debounced commit for text/number input. */
 function commit(): void {
@@ -372,6 +499,8 @@ function commitNow(): void {
      f.posMinProf = clampInt(filters.posMinProf, 1, 1, 20);
     f.ageMin = num(filters.ageMin, 0);
     f.ageMax = num(filters.ageMax, 99);
+    f.heightMin = num(filters.heightMin, 0);
+    f.heightMax = num(filters.heightMax, 999);
     f.caMin = num(filters.caMin, 0);
     f.caMax = num(filters.caMax, 999);
     f.paMin = num(filters.paMin, 0);
@@ -380,6 +509,13 @@ function commitNow(): void {
     f.metaMax = num(filters.metaMax, 99);
     f.metaPaMin = num(filters.metaPaMin, 0);
     f.metaPaMax = num(filters.metaPaMax, 99);
+    f.foot = filters.foot;
+    f.valueMin = optionalNum(filters.valueMin);
+    f.valueMax = optionalNum(filters.valueMax);
+    f.feeMin = optionalNum(filters.feeMin);
+    f.feeMax = optionalNum(filters.feeMax);
+    f.wageMin = optionalNum(filters.wageMin);
+    f.wageMax = optionalNum(filters.wageMax);
     f.div = filters.div.trim();
     f.gender = filters.gender as typeof f.gender;
     f.transferStatus = filters.transferStatus as typeof f.transferStatus;
@@ -389,12 +525,24 @@ function commitNow(): void {
     f.recruitableOnly = filters.recruitableOnly;
     f.shortlistOnly = filters.shortlistOnly;
     f.myClubOnly = filters.myClubOnly;
-    f.freeOnly = filters.freeOnly;
-    f.listedOnly = filters.listedOnly;
+    // The old boolean controls are now represented by the contract/status
+    // dropdowns. Clear their persisted values so they cannot silently stack.
+    f.freeOnly = false;
+    f.listedOnly = false;
+    f.setForReleaseOnly = filters.setForReleaseOnly;
+    f.notForSaleOnly = filters.notForSaleOnly;
+    f.loanStatus = filters.loanStatus as typeof f.loanStatus;
     f.gameInterest = filters.gameInterest;
     f.growthMin = filters.growthMin.trim() === '' ? null : num(filters.growthMin, 0);
     f.growthMax = filters.growthMax.trim() === '' ? null : num(filters.growthMax, 0);
     f.newOnly = filters.newOnly;
+    f.advF = filters.advF
+      .filter(isAttributeRangeActive)
+      .map((item) => ({
+        k: item.k,
+        min: optionalNum(item.min),
+        max: optionalNum(item.max),
+      }));
   } finally {
     committing = false;
   }
@@ -433,15 +581,20 @@ const active = computed(() => ({
   quality:
     filters.ageMin !== '0' ||
     filters.ageMax !== '' ||
+    filters.heightMin !== '0' ||
+    filters.heightMax !== '' ||
     filters.caMin !== '0' ||
     filters.caMax !== '' ||
     filters.paMin !== '0' ||
     filters.paMax !== '' ||
-    (!staffMode.value &&
-      (filters.metaMin !== '0' ||
-        filters.metaMax !== '' ||
-        filters.metaPaMin !== '0' ||
-        filters.metaPaMax !== '')),
+    filters.metaMin !== '0' ||
+    filters.metaMax !== '' ||
+    filters.metaPaMin !== '0' ||
+    filters.metaPaMax !== '' ||
+    filters.valueMin !== '' || filters.valueMax !== '' ||
+    filters.feeMin !== '' || filters.feeMax !== '' ||
+    filters.wageMin !== '' || filters.wageMax !== '' ||
+    filters.foot !== '' || filters.advF.some(isAttributeRangeActive),
   origin: filters.nat.trim() !== '' || filters.div.trim() !== '' || filters.euOnly,
   staffRole: filters.staffRole !== '' || filters.recruitableOnly,
   availability:
@@ -449,6 +602,9 @@ const active = computed(() => ({
     filters.shortlistOnly ||
     filters.listedOnly ||
     filters.freeOnly ||
+    filters.setForReleaseOnly ||
+    filters.notForSaleOnly ||
+    filters.loanStatus !== '' ||
     filters.gender !== '' ||
     filters.transferStatus !== '' ||
     filters.contract !== '' ||
@@ -468,6 +624,8 @@ function reset(): void {
     posMinProf: '15',
     ageMin: '0',
     ageMax: '',
+    heightMin: '0',
+    heightMax: '',
     caMin: '0',
     caMax: '',
     paMin: '0',
@@ -476,6 +634,13 @@ function reset(): void {
     metaMax: '',
     metaPaMin: '0',
     metaPaMax: '',
+    foot: '',
+    valueMin: '',
+    valueMax: '',
+    feeMin: '',
+    feeMax: '',
+    wageMin: '',
+    wageMax: '',
     nat: '',
     div: '',
     gender: '',
@@ -488,10 +653,14 @@ function reset(): void {
     myClubOnly: false,
     freeOnly: false,
     listedOnly: false,
+    setForReleaseOnly: false,
+    notForSaleOnly: false,
+    loanStatus: '',
     gameInterest: '',
     growthMin: '',
     growthMax: '',
     newOnly: false,
+    advF: attributeDraftsFrom([]),
   });
   state.metaViewPos = null;
   Object.assign(f, {
@@ -503,6 +672,9 @@ function reset(): void {
     posMinProf: 15,
     ageMin: 0,
     ageMax: 99,
+    heightMin: 0,
+    heightMax: 999,
+    foot: '',
     caMin: 0,
     caMax: 999,
     paMin: 0,
@@ -511,6 +683,12 @@ function reset(): void {
     metaMax: 99,
     metaPaMin: 0,
     metaPaMax: 99,
+    valueMin: null,
+    valueMax: null,
+    feeMin: null,
+    feeMax: null,
+    wageMin: null,
+    wageMax: null,
     transferStatus: '',
     contract: '',
     staffRole: '',
@@ -520,10 +698,14 @@ function reset(): void {
     myClubOnly: false,
     freeOnly: false,
     listedOnly: false,
+    setForReleaseOnly: false,
+    notForSaleOnly: false,
+    loanStatus: '',
     gameInterest: '',
     growthMin: null,
     growthMax: null,
     newOnly: false,
+    advF: [],
   });
   clearRemovedFilters();
   applyFilters();
@@ -531,15 +713,8 @@ function reset(): void {
 
 function clearRemovedFilters(): void {
   Object.assign(f, {
-    heightMin: 0,
-    heightMax: 999,
-    foot: '',
-    valueMax: null,
-    feeMax: null,
-    wageMax: null,
     wonderkidOnly: false,
     role: '',
-    advF: [],
     advStaffF: [],
   });
 }
@@ -564,28 +739,67 @@ function savePreset(): void {
 function loadPreset(): void {
   const preset = savedFilters.value.find((item) => item.name === selectedPreset.value);
   if (!preset) return;
-  Object.assign(f, preset.filters);
+  const presetFilters = { ...preset.filters };
+  if (presetFilters.loanStatus !== 'loan' && presetFilters.loanStatus !== 'notLoan') {
+    presetFilters.loanStatus = presetFilters.onLoanOnly === true ? 'loan' : '';
+  }
+  delete presetFilters.onLoanOnly;
+  Object.assign(f, {
+    heightMin: 0, heightMax: 999, foot: '',
+    valueMin: null, valueMax: null, feeMin: null, feeMax: null,
+    wageMin: null, wageMax: null, setForReleaseOnly: false,
+    notForSaleOnly: false, loanStatus: '', advF: [],
+  }, presetFilters);
+  if (!f.contract && f.freeOnly) f.contract = 'free';
+  if (!f.transferStatus && f.listedOnly) f.transferStatus = 'any';
+  f.freeOnly = false;
+  f.listedOnly = false;
   clearRemovedFilters();
   state.metaViewPos = normalizeMetaPosition(preset.metaViewPos);
   if (preset.histPeriod) state.histPeriod = preset.histPeriod;
   Object.assign(filters, {
     search: String(f.search ?? ''), pos: Array.isArray(f.pos) ? [...f.pos] : [],
     posMinProf: String(f.posMinProf ?? 15), ageMin: String(f.ageMin ?? 0),
-    ageMax: f.ageMax === 99 ? '' : String(f.ageMax ?? ''), caMin: String(f.caMin ?? 0),
+    ageMax: f.ageMax === 99 ? '' : String(f.ageMax ?? ''),
+    heightMin: String(f.heightMin ?? 0), heightMax: f.heightMax === 999 ? '' : String(f.heightMax ?? ''),
+    caMin: String(f.caMin ?? 0),
     caMax: f.caMax === 999 ? '' : String(f.caMax ?? ''), paMin: String(f.paMin ?? 0),
     paMax: f.paMax === 999 ? '' : String(f.paMax ?? ''), metaMin: String(f.metaMin ?? 0),
     metaMax: f.metaMax === 99 ? '' : String(f.metaMax ?? ''), metaPaMin: String(f.metaPaMin ?? 0),
-     metaPaMax: f.metaPaMax === 99 ? '' : String(f.metaPaMax ?? ''), nat: String(f.nat ?? ''), div: String(f.div ?? ''),
-     gender: String(f.gender ?? ''), transferStatus: String(f.transferStatus ?? ''),
-     contract: String(f.contract ?? ''), staffRole: String(f.staffRole ?? ''),
-     euOnly: Boolean(f.euOnly), recruitableOnly: Boolean(f.recruitableOnly),
-    shortlistOnly: Boolean(f.shortlistOnly), myClubOnly: Boolean(f.myClubOnly), freeOnly: Boolean(f.freeOnly),
-    listedOnly: Boolean(f.listedOnly), gameInterest: String(f.gameInterest ?? ''),
+    metaPaMax: f.metaPaMax === 99 ? '' : String(f.metaPaMax ?? ''),
+    foot: String(f.foot ?? ''),
+    valueMin: f.valueMin == null ? '' : String(f.valueMin), valueMax: f.valueMax == null ? '' : String(f.valueMax),
+    feeMin: f.feeMin == null ? '' : String(f.feeMin), feeMax: f.feeMax == null ? '' : String(f.feeMax),
+    wageMin: f.wageMin == null ? '' : String(f.wageMin), wageMax: f.wageMax == null ? '' : String(f.wageMax),
+    nat: String(f.nat ?? ''), div: String(f.div ?? ''),
+    gender: String(f.gender ?? ''), transferStatus: String(f.transferStatus ?? ''),
+    contract: String(f.contract ?? ''), staffRole: String(f.staffRole ?? ''),
+    euOnly: Boolean(f.euOnly), recruitableOnly: Boolean(f.recruitableOnly),
+    shortlistOnly: Boolean(f.shortlistOnly), myClubOnly: Boolean(f.myClubOnly), freeOnly: false,
+    listedOnly: false,
+    setForReleaseOnly: Boolean(f.setForReleaseOnly), notForSaleOnly: Boolean(f.notForSaleOnly),
+    loanStatus: String(f.loanStatus ?? ''),
+    gameInterest: String(f.gameInterest ?? ''),
     growthMin: f.growthMin == null ? '' : String(f.growthMin),
     growthMax: f.growthMax == null ? '' : String(f.growthMax), newOnly: Boolean(f.newOnly),
+    advF: attributeDraftsFrom(f.advF),
   });
   void loadHistory().then(applyFilters);
 }
+
+function closeAdvanced(): void {
+  advancedOpen.value = false;
+}
+
+function onAdvancedKeydown(event: KeyboardEvent): void {
+  if (event.key === 'Escape') closeAdvanced();
+}
+
+watch(advancedOpen, (open) => {
+  if (open) document.addEventListener('keydown', onAdvancedKeydown);
+  else document.removeEventListener('keydown', onAdvancedKeydown);
+});
+onBeforeUnmount(() => document.removeEventListener('keydown', onAdvancedKeydown));
 
 function deletePreset(): void {
   if (!selectedPreset.value) return;
@@ -603,51 +817,109 @@ const wailsHost = window.api?.host === 'wails';
   <aside
     class="flex h-full min-h-0 w-full flex-col gap-3 overflow-y-auto rounded-md border border-slate-700 bg-slate-900 p-3 text-xs"
   >
-    <!-- SEARCH -->
+    <header class="flex flex-col gap-2 border-b border-slate-800 pb-2">
+      <div class="min-w-0">
+        <h2 class="text-sm font-semibold text-slate-100">
+          {{ mode === 'shortlist' ? 'Shortlist filters' : mode === 'staff' ? 'Staff finder' : mode === 'myplayer' ? 'Squad filters' : 'Player search' }}
+        </h2>
+        <p v-if="mode === 'shortlist' || mode === 'staff'" class="mt-1 leading-relaxed text-slate-500">
+          {{ mode === 'shortlist' ? 'Refine the players you have shortlisted.' : 'Find staff by role, experience and availability.' }}
+        </p>
+      </div>
+      <UiButton
+        type="button"
+        class="w-full justify-center border border-emerald-500/40 px-2 py-1.5 text-emerald-300 hover:bg-emerald-400/10"
+        title="Open advanced filters"
+        @click="advancedOpen = true"
+      >
+        <UiIcon name="adjustments-horizontal" class="mr-1" />
+        Advanced
+      </UiButton>
+    </header>
+
     <section class="flex flex-col gap-1.5">
-      <h3 class="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-500">
-        Search
-        <span v-if="active.search" class="h-1.5 w-1.5 rounded-full bg-emerald-400"></span>
-      </h3>
+      <h3 class="text-xs font-bold uppercase tracking-wider text-slate-500">Saved filters</h3>
+      <UiSelect v-model="selectedPreset" :options="savedFilterOptions" class="min-w-0 w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-200 outline-none focus:border-emerald-400" aria-label="Saved filter presets" />
+      <div class="flex gap-1.5">
+        <UiButton type="button" class="flex-1 rounded border border-slate-700 px-2 py-1 text-xs text-slate-300 hover:bg-white/5" @click="savePreset">Save current</UiButton>
+        <UiButton type="button" class="flex-1 rounded border border-slate-700 px-2 py-1 text-xs text-slate-300 hover:bg-white/5 disabled:opacity-40" :disabled="!selectedPreset" @click="loadPreset">Load</UiButton>
+        <UiButton type="button" class="rounded border border-slate-700 px-2 py-1 text-xs text-slate-300 hover:bg-white/5 disabled:opacity-40" :disabled="!selectedPreset" title="Delete saved filter" @click="deletePreset"><UiIcon name="trash" /></UiButton>
+      </div>
+    </section>
+
+    <section class="flex flex-col gap-1.5">
+      <h3 class="text-xs font-bold uppercase tracking-wider text-slate-500">Search</h3>
       <UiInput
         v-model="filters.search"
-        class="min-w-0 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-200 outline-none placeholder:text-slate-600 focus:border-emerald-400 w-full"
+        class="min-w-0 w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-200 outline-none placeholder:text-slate-600 focus:border-emerald-400"
         placeholder="Search name or club"
         @input="commit()"
       />
     </section>
 
-    <section class="flex flex-col gap-1.5">
-      <h3 class="text-xs font-bold uppercase tracking-wider text-slate-500">Saved filters</h3>
-      <UiSelect v-model="selectedPreset" :options="savedFilterOptions" class="min-w-0 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-200 outline-none placeholder:text-slate-600 focus:border-emerald-400 w-full" aria-label="Saved filter presets" />
-      <div class="flex gap-1.5">
-        <UiButton type="button" class="flex-1 rounded border border-slate-700 px-2 py-1 text-xs text-slate-300 hover:bg-white/5" @click="savePreset">Save current</UiButton>
-        <UiButton type="button" class="flex-1 rounded border border-slate-700 px-2 py-1 text-xs text-slate-300 hover:bg-white/5 disabled:opacity-40" :disabled="!selectedPreset" @click="loadPreset">Load</UiButton>
-      <UiButton type="button" class="rounded border border-slate-700 px-2 py-1 text-xs text-slate-300 hover:bg-white/5 disabled:opacity-40" :disabled="!selectedPreset" title="Delete saved filter" @click="deletePreset"><UiIcon name="trash" /></UiButton>
-      </div>
+    <section class="flex flex-col gap-2">
+      <h3 class="text-xs font-bold uppercase tracking-wider text-slate-500">Nationality &amp; competition</h3>
+      <label class="flex flex-col gap-1 text-slate-400">
+        Nationality
+        <UiInput v-model="filters.nat" class="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-200 outline-none placeholder:text-slate-600 focus:border-emerald-400" placeholder="e.g. Netherlands" @input="commit()" />
+      </label>
+      <label class="flex flex-col gap-1 text-slate-400">
+        Division / competition
+        <div class="relative">
+          <UiInput
+            id="division-filter"
+            v-model="filters.div"
+            class="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-200 outline-none placeholder:text-slate-600 focus:border-emerald-400"
+            placeholder="e.g. Premier League"
+            role="combobox"
+            aria-autocomplete="list"
+            aria-controls="division-filter-options"
+            :aria-expanded="divisionSuggestionsOpen"
+            :aria-activedescendant="highlightedDivision >= 0 ? `division-option-${highlightedDivision}` : undefined"
+            @input="commit(); openDivisionSuggestions()"
+            @focus="openDivisionSuggestions"
+            @blur="closeDivisionSuggestions"
+            @keydown="onDivisionKeydown"
+          />
+          <div v-if="divisionSuggestionsOpen && filteredDivisionOptions.length" id="division-filter-options" class="absolute left-0 right-0 top-full z-20 mt-1 max-h-56 overflow-y-auto rounded border border-slate-700 bg-slate-900 p-1 shadow-lg" role="listbox">
+            <div v-if="!filters.div.trim()" class="px-2 py-1 font-semibold text-slate-500">Active leagues</div>
+            <UiButton
+              v-for="(division, index) in filteredDivisionOptions"
+              :id="`division-option-${index}`"
+              :key="division.name"
+              type="button"
+              role="option"
+              :aria-selected="highlightedDivision === index"
+              :class="{ 'bg-emerald-400/20': highlightedDivision === index }"
+              class="flex w-full items-center justify-between gap-2 rounded px-2 py-1 text-left text-slate-200 hover:bg-emerald-400/20"
+              @mousedown.prevent="selectDivision(division.name)"
+              @mouseenter="highlightedDivision = index"
+            >
+              <span class="truncate">{{ division.name }}</span>
+              <span class="shrink-0 tabular-nums text-slate-500">{{ division.playerCount.toLocaleString() }}</span>
+            </UiButton>
+          </div>
+        </div>
+      </label>
+      <label class="flex cursor-pointer items-center gap-2 text-slate-300">
+        <UiCheckbox v-model="filters.euOnly" aria-label="EU/EEA only" @change="commitNow()" />
+        EU/EEA only
+      </label>
     </section>
 
-    <!-- META FOR POSITION -->
     <section v-if="!staffMode" class="flex flex-col gap-1.5">
-      <h3 class="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-500">
-        Meta for position
-        <span v-if="active.metaView" class="h-1.5 w-1.5 rounded-full bg-emerald-400"></span>
-      </h3>
+      <h3 class="text-xs font-bold uppercase tracking-wider text-slate-500">Meta for position</h3>
       <UiSelect
         :model-value="state.metaViewPos ?? ''"
         :options="metaPositionOptions"
-        class="min-w-0 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-200 outline-none placeholder:text-slate-600 focus:border-emerald-400 w-full"
+        class="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-200 outline-none focus:border-emerald-400"
         aria-label="Meta position"
         @update:model-value="onMetaViewChange"
       />
     </section>
 
-    <!-- POSITION -->
     <section v-if="!staffMode" class="flex flex-col gap-1.5">
-      <h3 class="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-500">
-        Position
-        <span v-if="active.position" class="h-1.5 w-1.5 rounded-full bg-emerald-400"></span>
-      </h3>
+      <h3 class="text-xs font-bold uppercase tracking-wider text-slate-500">Position</h3>
       <svg viewBox="0 0 100 104" xmlns="http://www.w3.org/2000/svg" class="mx-auto block h-auto w-full max-w-[190px]">
         <rect x="1" y="1" width="98" height="102" rx="3" class="fill-emerald-950 stroke-slate-700" />
         <line x1="1" y1="52" x2="99" y2="52" class="stroke-emerald-900" />
@@ -678,246 +950,272 @@ const wailsHost = window.api?.host === 'wails';
           </text>
         </g>
       </svg>
-      <label class="mt-0.5 flex items-center justify-between gap-2 text-xs text-slate-400">
-        Min. proficiency
-        <UiInput
-          v-model="filters.posMinProf"
-          type="number"
-          min="1"
-          max="20"
-          step="1"
-          class="min-w-0 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-200 outline-none placeholder:text-slate-600 focus:border-emerald-400 w-14"
-          @input="commit()"
-          @change="commitNow()"
-        />
-      </label>
     </section>
 
-    <!-- QUALITY & AGE -->
+    <label v-if="!staffMode" class="flex items-center justify-between gap-2 text-slate-400">
+      Min. position proficiency
+      <UiInput v-model="filters.posMinProf" type="number" min="1" max="20" step="1" class="w-16 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-200 outline-none focus:border-emerald-400" @input="commit()" @change="commitNow()" />
+    </label>
+
     <section class="flex flex-col gap-1.5">
-      <h3 class="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-500">
-        Quality &amp; age
-        <span v-if="active.quality" class="h-1.5 w-1.5 rounded-full bg-emerald-400"></span>
-      </h3>
-
-      <div class="flex flex-col gap-1 text-xs text-slate-400">
-        <span>Age</span>
+      <h3 class="text-xs font-bold uppercase tracking-wider text-slate-500">Age</h3>
+      <div class="flex flex-col gap-1 text-slate-400">
         <div class="flex items-center gap-1">
-          <UiInput v-model="filters.ageMin" class="min-w-0 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-200 outline-none placeholder:text-slate-600 focus:border-emerald-400 min-w-0 flex-1" inputmode="numeric" placeholder="Min" @input="commit()" />
-          <span class="text-slate-600">–</span>
-          <UiInput v-model="filters.ageMax" class="min-w-0 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-200 outline-none placeholder:text-slate-600 focus:border-emerald-400 min-w-0 flex-1" inputmode="numeric" placeholder="Max" @input="commit()" />
+          <UiInput v-model="filters.ageMin" class="min-w-0 flex-1 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-200 outline-none placeholder:text-slate-600 focus:border-emerald-400" inputmode="numeric" placeholder="Min" @input="commit()" />
+          <span class="text-slate-600">to</span>
+          <UiInput v-model="filters.ageMax" class="min-w-0 flex-1 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-200 outline-none placeholder:text-slate-600 focus:border-emerald-400" inputmode="numeric" placeholder="Max" @input="commit()" />
         </div>
       </div>
-
-      <div class="flex flex-col gap-1 text-xs text-slate-400">
-        <span>CA</span>
-        <div class="flex items-center gap-1">
-          <UiInput v-model="filters.caMin" class="min-w-0 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-200 outline-none placeholder:text-slate-600 focus:border-emerald-400 min-w-0 flex-1" inputmode="numeric" placeholder="Min" @input="commit()" />
-          <span class="text-slate-600">–</span>
-          <UiInput v-model="filters.caMax" class="min-w-0 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-200 outline-none placeholder:text-slate-600 focus:border-emerald-400 min-w-0 flex-1" inputmode="numeric" placeholder="Max" @input="commit()" />
-        </div>
-      </div>
-
-      <div class="flex flex-col gap-1 text-xs text-slate-400">
-        <span>PA</span>
-        <div class="flex items-center gap-1">
-          <UiInput v-model="filters.paMin" class="min-w-0 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-200 outline-none placeholder:text-slate-600 focus:border-emerald-400 min-w-0 flex-1" inputmode="numeric" placeholder="Min" @input="commit()" />
-          <span class="text-slate-600">–</span>
-          <UiInput v-model="filters.paMax" class="min-w-0 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-200 outline-none placeholder:text-slate-600 focus:border-emerald-400 min-w-0 flex-1" inputmode="numeric" placeholder="Max" @input="commit()" />
-        </div>
-      </div>
-
-      <div v-if="!staffMode" class="flex flex-col gap-1 text-xs text-slate-400">
-        <span>Meta</span>
-        <div class="flex items-center gap-1">
-          <UiInput v-model="filters.metaMin" class="min-w-0 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-200 outline-none placeholder:text-slate-600 focus:border-emerald-400 min-w-0 flex-1" inputmode="numeric" placeholder="Min" @input="commit()" />
-          <span class="text-slate-600">–</span>
-          <UiInput v-model="filters.metaMax" class="min-w-0 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-200 outline-none placeholder:text-slate-600 focus:border-emerald-400 min-w-0 flex-1" inputmode="numeric" placeholder="Max" @input="commit()" />
-        </div>
-      </div>
-      <div v-if="!staffMode" class="flex flex-col gap-1 text-xs text-slate-400">
-        <span>PA-meta</span>
-        <div class="flex items-center gap-1">
-          <UiInput v-model="filters.metaPaMin" class="min-w-0 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-200 outline-none placeholder:text-slate-600 focus:border-emerald-400 min-w-0 flex-1" inputmode="numeric" placeholder="Min" @input="commit()" />
-          <span class="text-slate-600">–</span>
-          <UiInput v-model="filters.metaPaMax" class="min-w-0 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-200 outline-none placeholder:text-slate-600 focus:border-emerald-400 min-w-0 flex-1" inputmode="numeric" placeholder="Max" @input="commit()" />
-        </div>
-      </div>
-
-    </section>
-
-    <!-- STAFF ROLE (staff only) -->
-    <section v-if="staffMode" class="flex flex-col gap-1.5">
-      <h3 class="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-500">
-        Staff role
-        <span v-if="active.staffRole" class="h-1.5 w-1.5 rounded-full bg-emerald-400"></span>
-      </h3>
-      <UiSelect v-model="filters.staffRole" :options="staffRoleOptions" class="min-w-0 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-200 outline-none placeholder:text-slate-600 focus:border-emerald-400 w-full" aria-label="Staff role" @update:model-value="commitNow" />
-      <label class="flex cursor-pointer items-center gap-2 text-slate-300">
-        <UiCheckbox v-model="filters.recruitableOnly" aria-label="Hide non-recruitable" @change="commitNow()" />
-        Hide non-recruitable
-      </label>
-    </section>
-    <!-- FINANCIAL -->
-    <section v-if="!staffMode && historyReady" class="flex flex-col gap-1.5">
-      <h3 class="text-xs font-bold uppercase tracking-wider text-slate-500">Development</h3>
-      <label class="flex flex-col gap-1 text-xs text-slate-400">
-        History period
-        <UiSelect
-          :model-value="state.histPeriod"
-          :options="historyOptions"
-          class="min-w-0 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-200 outline-none placeholder:text-slate-600 focus:border-emerald-400 w-full"
-          aria-label="History period"
-          @update:model-value="onHistoryPeriodChange"
-        />
-      </label>
-      <label class="flex flex-col gap-1 text-xs text-slate-400">
-        Growth
-        <span class="flex items-center gap-1">
-          <UiInput v-model="filters.growthMin" class="min-w-0 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-200 outline-none placeholder:text-slate-600 focus:border-emerald-400 min-w-0 flex-1" placeholder="Min" @input="commit()" />
-          <UiInput v-model="filters.growthMax" class="min-w-0 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-200 outline-none placeholder:text-slate-600 focus:border-emerald-400 min-w-0 flex-1" placeholder="Max" @input="commit()" />
-        </span>
-      </label>
-      <label class="flex cursor-pointer items-center gap-2 text-slate-300">
-        <UiCheckbox v-model="filters.newOnly" aria-label="Only new players" @change="commitNow()" />
-        Only new players
-      </label>
-    </section>
-
-    <!-- ORIGIN -->
-    <section class="flex flex-col gap-1.5">
-      <h3 class="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-500">
-        Origin
-        <span v-if="active.origin" class="h-1.5 w-1.5 rounded-full bg-emerald-400"></span>
-      </h3>
-      <label class="flex flex-col gap-1 text-xs text-slate-400">
-        Nationality
-        <UiInput v-model="filters.nat" class="min-w-0 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-200 outline-none placeholder:text-slate-600 focus:border-emerald-400 w-full" placeholder="Netherlands" @input="commit()" />
-      </label>
-      <label class="flex flex-col gap-1 text-xs text-slate-400">
-        Division / competition
-        <div class="relative">
-          <UiInput
-            id="division-filter"
-            v-model="filters.div"
-            class="min-w-0 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-200 outline-none placeholder:text-slate-600 focus:border-emerald-400 w-full"
-            placeholder="Premier League"
-            role="combobox"
-            aria-autocomplete="list"
-            aria-controls="division-filter-options"
-            :aria-expanded="divisionSuggestionsOpen"
-            :aria-activedescendant="highlightedDivision >= 0 ? `division-option-${highlightedDivision}` : undefined"
-            @input="commit(); openDivisionSuggestions()"
-            @focus="openDivisionSuggestions"
-            @blur="closeDivisionSuggestions"
-            @keydown="onDivisionKeydown"
-          />
-          <div
-            v-if="divisionSuggestionsOpen && filteredDivisionOptions.length"
-            id="division-filter-options"
-             class="absolute left-0 right-0 top-full z-20 mt-1 max-h-56 overflow-y-auto rounded border border-slate-700 bg-slate-900 p-1 shadow-lg"
-            role="listbox"
-          >
-            <div v-if="!filters.div.trim()" class="px-2 py-1 text-xs font-semibold text-slate-500">
-              Active leagues
-            </div>
-            <UiButton
-              v-for="(division, index) in filteredDivisionOptions"
-              :id="`division-option-${index}`"
-              :key="division.name"
-              type="button"
-              role="option"
-              :aria-selected="highlightedDivision === index"
-              :class="{ 'bg-emerald-400/20': highlightedDivision === index }"
-              class="flex w-full items-center justify-between gap-2 rounded px-2 py-1 text-left text-xs text-slate-200 hover:bg-emerald-400/20"
-              @mousedown.prevent="selectDivision(division.name)"
-              @mouseenter="highlightedDivision = index"
-            >
-              <span class="truncate">{{ division.name }}</span>
-               <span class="shrink-0 text-xs tabular-nums text-slate-500">{{ division.playerCount.toLocaleString() }}</span>
-            </UiButton>
-          </div>
-        </div>
-      </label>
-      <label class="flex cursor-pointer items-center gap-2 text-slate-300">
-        <UiCheckbox v-model="filters.euOnly" aria-label="EU/EEA only" @change="commitNow()" />
-        EU/EEA only
-      </label>
-    </section>
-
-    <!-- AVAILABILITY -->
-    <section class="flex flex-col gap-1.5">
-      <h3 class="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-500">
-        Availability
-        <span v-if="active.availability" class="h-1.5 w-1.5 rounded-full bg-emerald-400"></span>
-      </h3>
-      <label class="flex flex-col gap-1 text-xs text-slate-400">
+      <label v-if="!staffMode && state.genderPreference === 'both'" class="flex flex-col gap-1 text-slate-400">
         Gender
-        <UiSelect v-model="filters.gender" :options="genderOptions" class="min-w-0 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-200 outline-none placeholder:text-slate-600 focus:border-emerald-400 w-full" aria-label="Gender" @update:model-value="commitNow" />
+        <UiSelect v-model="filters.gender" :options="genderOptions" class="w-full" aria-label="Gender" @update:model-value="commitNow" />
       </label>
-      <label v-if="!staffMode" class="flex flex-col gap-1 text-xs text-slate-400">
+    </section>
+
+    <section v-if="!staffMode" class="flex flex-col gap-2">
+      <h3 class="text-xs font-bold uppercase tracking-wider text-slate-500">Availability</h3>
+      <label class="flex flex-col gap-1 text-slate-400">
         Transfer status
-        <UiSelect v-model="filters.transferStatus" :options="transferOptions" class="min-w-0 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-200 outline-none placeholder:text-slate-600 focus:border-emerald-400 w-full" aria-label="Transfer status" @update:model-value="commitNow" />
+        <UiSelect v-model="filters.transferStatus" :options="transferOptions" class="w-full" aria-label="Transfer status" @update:model-value="commitNow" />
       </label>
-      <label class="flex flex-col gap-1 text-xs text-slate-400">
+      <label class="flex flex-col gap-1 text-slate-400">
         Contract
-        <UiSelect v-model="filters.contract" :options="contractOptions" class="min-w-0 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-200 outline-none placeholder:text-slate-600 focus:border-emerald-400 w-full" aria-label="Contract" @update:model-value="commitNow" />
+        <UiSelect v-model="filters.contract" :options="contractOptions" class="w-full" aria-label="Contract" @update:model-value="commitNow" />
       </label>
-      <label v-if="!staffMode" class="flex flex-col gap-1 text-xs text-slate-400">
-        Interest
-        <UiSelect
-          v-model="filters.gameInterest"
-          :options="interestSelectOptions"
-          :disabled="!interestOptions.length"
-          class="min-w-0 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-200 outline-none placeholder:text-slate-600 focus:border-emerald-400 w-full"
-          aria-label="Interest"
-          @update:model-value="commitNow"
-        />
-      </label>
-      <div v-if="!wailsHost && !staffMode && (props.mode === 'players' || props.mode === 'shortlist')" class="flex flex-col gap-1">
-        <UiButton
-          class="w-full justify-start"
-          :disabled="!props.selectedIds?.size || checking"
-          :loading="checking"
-          @click="checkSelected"
-        >
-          {{ progress || `Check interest (${props.selectedIds?.size || 0})` }}
-        </UiButton>
-        <p class="text-[11px] leading-relaxed text-slate-400">
-          Estimated interest in {{ state.meta.myClub }}. No shortlist needed.
-        </p>
-        <label class="text-xs text-slate-400">
-          Interest type
-          <UiSelect v-model="state.interestKind" :options="[{value: 'transfer', label: 'Transfer'}, {value: 'loan', label: 'Loan'}]" aria-label="Interest type" />
-        </label>
-        <UiButton v-if="checking" @click="stopChecks">Stop after current batch</UiButton>
-        <div class="max-h-48 overflow-y-auto text-xs text-slate-300" role="status">
-          <p v-for="(report, index) in reports" :key="index" class="py-1">{{ report }}</p>
-        </div>
-      </div>
-       <label v-if="!staffMode && props.mode !== 'myplayer'" class="flex cursor-pointer items-center gap-2 text-slate-300">
-          <UiCheckbox v-model="filters.myClubOnly" aria-label="My club" @change="commitNow()" />
-         My club
-       </label>
-       <label v-if="!staffMode && props.mode !== 'shortlist'" class="flex cursor-pointer items-center gap-2 text-slate-300">
-          <UiCheckbox v-model="filters.shortlistOnly" aria-label="Shortlist only" @change="commitNow()" />
-         Shortlist only
-       </label>
-      <label v-if="!staffMode" class="flex cursor-pointer items-center gap-2 text-slate-300" title="Listed for transfer or loan">
-        <UiCheckbox v-model="filters.listedOnly" aria-label="Listed only" @change="commitNow()" />
-        Listed only
-      </label>
-      <label v-if="!staffMode" class="flex cursor-pointer items-center gap-2 text-slate-300">
-        <UiCheckbox v-model="filters.freeOnly" aria-label="Free agents only" @change="commitNow()" />
-        Free agents only
+      <label class="flex flex-col gap-1 text-slate-400">
+        Loan status
+        <UiSelect v-model="filters.loanStatus" :options="loanStatusOptions" class="w-full" aria-label="Loan status" @update:model-value="commitNow" />
       </label>
     </section>
 
     <UiButton
-      class="mt-1 rounded border border-slate-700 px-2 py-1.5 text-xs text-slate-300 hover:bg-white/5"
+      class="mt-auto rounded border border-slate-700 px-2 py-1.5 text-slate-300 hover:bg-white/5"
       @click="reset"
     >
       Clear filters
     </UiButton>
   </aside>
+
+  <Teleport to="body">
+    <div v-if="advancedOpen" class="fixed inset-0 z-[100] flex items-center justify-center bg-black/70 p-4" @click.self="closeAdvanced" @keydown.esc.stop="closeAdvanced">
+      <section role="dialog" aria-modal="true" aria-labelledby="advanced-filter-title" tabindex="-1" class="flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-slate-700 bg-slate-900 shadow-2xl">
+        <header class="flex items-start justify-between gap-4 border-b border-slate-700 p-4">
+          <div>
+            <h2 id="advanced-filter-title" class="text-base font-semibold text-slate-100">Advanced filters</h2>
+            <p class="mt-1 text-xs text-slate-400">Combine detailed scouting, ability, contract and availability criteria.</p>
+          </div>
+          <UiButton type="button" class="h-8 w-8 p-0 text-slate-400 hover:text-white" title="Close advanced filters" @click="closeAdvanced"><UiIcon name="x" /></UiButton>
+        </header>
+
+        <div class="min-h-0 flex-1 overflow-y-auto p-4">
+          <div class="grid gap-4 lg:grid-cols-2">
+            <section class="space-y-3 rounded-lg border border-slate-800 bg-slate-950/40 p-3">
+              <h3 class="font-semibold text-slate-200">Saved filters &amp; search</h3>
+              <UiSelect v-model="selectedPreset" :options="savedFilterOptions" class="w-full" aria-label="Saved filter presets" />
+              <div class="flex gap-2">
+                <UiButton type="button" class="flex-1 border border-slate-700 px-2 py-1.5 text-slate-300 hover:bg-white/5" @click="savePreset">Save current</UiButton>
+                <UiButton type="button" class="flex-1 border border-slate-700 px-2 py-1.5 text-slate-300 hover:bg-white/5 disabled:opacity-40" :disabled="!selectedPreset" @click="loadPreset">Load</UiButton>
+                <UiButton type="button" class="border border-slate-700 px-2 py-1.5 text-slate-300 hover:bg-white/5 disabled:opacity-40" :disabled="!selectedPreset" title="Delete saved filter" @click="deletePreset"><UiIcon name="trash" /></UiButton>
+              </div>
+              <label class="flex flex-col gap-1 text-slate-400">
+                Search name or club
+                <UiInput v-model="filters.search" class="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-200 outline-none focus:border-emerald-400" placeholder="Search name or club" @input="commit()" />
+              </label>
+            </section>
+
+            <section class="space-y-3 rounded-lg border border-slate-800 bg-slate-950/40 p-3">
+              <h3 class="font-semibold text-slate-200">Nationality &amp; competition</h3>
+              <label class="flex flex-col gap-1 text-slate-400">
+                Nationality
+                <UiInput v-model="filters.nat" class="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-200 outline-none focus:border-emerald-400" placeholder="e.g. Netherlands" @input="commit()" />
+              </label>
+              <label class="flex flex-col gap-1 text-slate-400">
+                Division / competition
+                <UiInput v-model="filters.div" class="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-200 outline-none focus:border-emerald-400" placeholder="e.g. Premier League" @input="commit()" />
+              </label>
+              <label class="flex cursor-pointer items-center gap-2 text-slate-300">
+                <UiCheckbox v-model="filters.euOnly" aria-label="EU/EEA only" @change="commitNow()" />
+                EU/EEA only
+              </label>
+            </section>
+
+            <section v-if="!staffMode" class="space-y-3 rounded-lg border border-slate-800 bg-slate-950/40 p-3 lg:col-span-2">
+              <h3 class="font-semibold text-slate-200">Squad selection</h3>
+              <div class="grid gap-3 sm:grid-cols-2">
+                <label class="flex flex-col gap-1 text-slate-400">
+                  Meta for position
+                  <UiSelect
+                    :model-value="state.metaViewPos ?? ''"
+                    :options="metaPositionOptions"
+                    class="w-full"
+                    aria-label="Meta position"
+                    @update:model-value="onMetaViewChange"
+                  />
+                </label>
+                <label class="flex flex-col gap-1 text-slate-400">
+                  Minimum position proficiency
+                  <UiInput v-model="filters.posMinProf" type="number" min="1" max="20" step="1" class="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-200 outline-none focus:border-emerald-400" @input="commit()" @change="commitNow()" />
+                </label>
+              </div>
+              <div class="grid grid-cols-2 gap-3">
+                <label class="flex flex-col gap-1 text-slate-400">
+                  Minimum age
+                  <UiInput v-model="filters.ageMin" inputmode="numeric" placeholder="0" class="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-200 outline-none focus:border-emerald-400" @input="commit()" />
+                </label>
+                <label class="flex flex-col gap-1 text-slate-400">
+                  Maximum age
+                  <UiInput v-model="filters.ageMax" inputmode="numeric" placeholder="Any" class="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-200 outline-none focus:border-emerald-400" @input="commit()" />
+                </label>
+              </div>
+              <label class="flex flex-col gap-1 text-slate-400">
+                Gender
+                <UiSelect v-model="filters.gender" :options="genderOptions" aria-label="Gender filter" @update:model-value="commitNow" />
+              </label>
+              <div class="flex flex-wrap gap-1.5" role="group" aria-label="Position filters">
+                <UiButton
+                  v-for="position in POSITIONS"
+                  :key="position.code"
+                  type="button"
+                  class="min-w-11 border px-2 py-1 text-xs"
+                  :class="isSelected(position.code) ? 'border-emerald-400 bg-emerald-400/15 text-emerald-200' : 'border-slate-700 text-slate-300 hover:border-slate-500'"
+                  :aria-pressed="isSelected(position.code)"
+                  @click="togglePos(position.code)"
+                >
+                  {{ position.code }}
+                </UiButton>
+              </div>
+            </section>
+
+            <section class="space-y-3 rounded-lg border border-slate-800 bg-slate-950/40 p-3">
+              <h3 class="font-semibold text-slate-200">Ability &amp; physical profile</h3>
+              <div class="grid grid-cols-2 gap-3">
+                <label v-for="range in [
+                  { label: 'Current ability (CA)', min: 'caMin', max: 'caMax' },
+                  { label: 'Potential ability (PA)', min: 'paMin', max: 'paMax' },
+                  { label: 'Meta score', min: 'metaMin', max: 'metaMax' },
+                  { label: 'Meta potential', min: 'metaPaMin', max: 'metaPaMax' },
+                  { label: 'Height (cm)', min: 'heightMin', max: 'heightMax' },
+                ]" :key="range.min" class="flex flex-col gap-1 text-slate-400">
+                  {{ range.label }}
+                  <span class="flex items-center gap-1">
+                    <UiInput v-model="(filters as any)[range.min]" class="min-w-0 flex-1 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-200 outline-none focus:border-emerald-400" inputmode="numeric" placeholder="Min" @input="commit()" />
+                    <span class="text-slate-600">–</span>
+                    <UiInput v-model="(filters as any)[range.max]" class="min-w-0 flex-1 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-200 outline-none focus:border-emerald-400" inputmode="numeric" placeholder="Max" @input="commit()" />
+                  </span>
+                </label>
+                <label class="flex flex-col gap-1 text-slate-400">
+                  Preferred foot
+                  <UiSelect v-model="filters.foot" :options="[{value:'',label:'Any'}, {value:'left',label:'Left or both'}, {value:'right',label:'Right or both'}, {value:'both',label:'Both feet'}]" aria-label="Preferred foot" @update:model-value="commitNow" />
+                </label>
+              </div>
+              <p v-if="!staffMode" class="text-[11px] text-slate-500">CA, PA and meta filters are position-independent except when a meta position is selected.</p>
+            </section>
+
+            <section v-if="!staffMode" class="space-y-3 rounded-lg border border-slate-800 bg-slate-950/40 p-3">
+              <h3 class="font-semibold text-slate-200">Value &amp; contract</h3>
+              <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <label v-for="range in [
+                  { label: 'Estimated value', min: 'valueMin', max: 'valueMax' },
+                  { label: 'Asking price', min: 'feeMin', max: 'feeMax' },
+                  { label: 'Wage', min: 'wageMin', max: 'wageMax' },
+                ]" :key="range.min" class="flex flex-col gap-1 text-slate-400">
+                  {{ range.label }}
+                  <span class="flex items-center gap-1">
+                    <UiInput v-model="(filters as any)[range.min]" class="min-w-0 flex-1 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-200 outline-none focus:border-emerald-400" inputmode="numeric" placeholder="Min" @input="commit()" />
+                    <UiInput v-model="(filters as any)[range.max]" class="min-w-0 flex-1 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-200 outline-none focus:border-emerald-400" inputmode="numeric" placeholder="Max" @input="commit()" />
+                  </span>
+                </label>
+              </div>
+              <div class="grid gap-3 sm:grid-cols-2">
+                <label class="flex flex-col gap-1 text-slate-400">Transfer status
+                  <UiSelect v-model="filters.transferStatus" :options="transferOptions" aria-label="Transfer status" @update:model-value="commitNow" />
+                </label>
+                <label class="flex flex-col gap-1 text-slate-400">Contract
+                  <UiSelect v-model="filters.contract" :options="contractOptions" aria-label="Contract" @update:model-value="commitNow" />
+                </label>
+              </div>
+            </section>
+
+            <section class="space-y-3 rounded-lg border border-slate-800 bg-slate-950/40 p-3">
+              <h3 class="font-semibold text-slate-200">Availability &amp; status</h3>
+              <div class="grid gap-2 sm:grid-cols-2">
+                <label v-if="!staffMode && mode !== 'myplayer'" class="flex cursor-pointer items-center gap-2 text-slate-300"><UiCheckbox v-model="filters.myClubOnly" aria-label="My club only" @change="commitNow()" />My club only</label>
+                <label v-if="!staffMode && mode !== 'shortlist'" class="flex cursor-pointer items-center gap-2 text-slate-300"><UiCheckbox v-model="filters.shortlistOnly" aria-label="Shortlist only" @change="commitNow()" />Shortlist only</label>
+                <label v-if="!staffMode" class="flex cursor-pointer items-center gap-2 text-slate-300"><UiCheckbox v-model="filters.setForReleaseOnly" aria-label="Set for release" @change="commitNow()" />Set for release</label>
+                <label v-if="!staffMode" class="flex cursor-pointer items-center gap-2 text-slate-300"><UiCheckbox v-model="filters.notForSaleOnly" aria-label="Not for sale" @change="commitNow()" />Not for sale</label>
+                <label v-if="!staffMode" class="flex flex-col gap-1 text-slate-400">
+                  Loan status
+                  <UiSelect v-model="filters.loanStatus" :options="loanStatusOptions" aria-label="Loan status" @update:model-value="commitNow" />
+                </label>
+                <label v-if="staffMode" class="flex cursor-pointer items-center gap-2 text-slate-300"><UiCheckbox v-model="filters.recruitableOnly" aria-label="Recruitable staff only" @change="commitNow()" />Recruitable only</label>
+              </div>
+              <div v-if="staffMode" class="grid gap-3 sm:grid-cols-2">
+                <label class="flex flex-col gap-1 text-slate-400">Staff role
+                  <UiSelect v-model="filters.staffRole" :options="staffRoleOptions" aria-label="Staff role" @update:model-value="commitNow" />
+                </label>
+              </div>
+              <div v-if="!staffMode && interestOptions.length" class="grid gap-3 sm:grid-cols-2">
+                <label class="flex flex-col gap-1 text-slate-400">Game interest
+                  <UiSelect v-model="filters.gameInterest" :options="interestSelectOptions" aria-label="Game interest" @update:model-value="commitNow" />
+                </label>
+                <label class="flex flex-col gap-1 text-slate-400">Interest type
+                  <UiSelect v-model="state.interestKind" :options="[{value:'transfer',label:'Transfer'}, {value:'loan',label:'Loan'}]" aria-label="Interest type" />
+                </label>
+              </div>
+              <div v-if="!wailsHost && !staffMode && (mode === 'players' || mode === 'shortlist')" class="space-y-2 border-t border-slate-800 pt-3">
+                <UiButton class="w-full justify-start" :disabled="!selectedIds?.size || checking" :loading="checking" @click="checkSelected">{{ progress || `Check interest (${selectedIds?.size || 0})` }}</UiButton>
+                <p class="text-[11px] leading-relaxed text-slate-500">Estimated interest in {{ state.meta.myClub }}. Select players first.</p>
+                <UiButton v-if="checking" @click="stopChecks">Stop after current batch</UiButton>
+                <div class="max-h-32 overflow-y-auto text-xs text-slate-300" role="status"><p v-for="(report, index) in reports" :key="index" class="py-1">{{ report }}</p></div>
+              </div>
+            </section>
+
+            <section v-if="!staffMode" class="space-y-3 rounded-lg border border-slate-800 bg-slate-950/40 p-3">
+              <h3 class="font-semibold text-slate-200">Development history</h3>
+              <label v-if="historyReady" class="flex flex-col gap-1 text-slate-400">History period
+                <UiSelect :model-value="state.histPeriod" :options="historyOptions" aria-label="History period" @update:model-value="onHistoryPeriodChange" />
+              </label>
+              <label class="flex flex-col gap-1 text-slate-400">CA growth
+                <span class="flex items-center gap-2">
+                  <UiInput v-model="filters.growthMin" class="min-w-0 flex-1 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-200 outline-none focus:border-emerald-400" placeholder="Min" @input="commit()" />
+                  <UiInput v-model="filters.growthMax" class="min-w-0 flex-1 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-200 outline-none focus:border-emerald-400" placeholder="Max" @input="commit()" />
+                </span>
+              </label>
+              <label class="flex cursor-pointer items-center gap-2 text-slate-300"><UiCheckbox v-model="filters.newOnly" aria-label="Only new players" @change="commitNow()" />Only new players</label>
+            </section>
+
+            <section v-if="!staffMode" class="space-y-3 rounded-lg border border-slate-800 bg-slate-950/40 p-3 lg:col-span-2">
+              <h3 class="font-semibold text-slate-200">Player attributes</h3>
+              <p class="text-xs text-slate-500">Choose a range for each attribute. Default values (0–20) do not narrow the results.</p>
+              <div v-if="attributeGroups.length" class="space-y-4">
+                <section v-for="group in attributeGroups" :key="group.label" class="space-y-2">
+                  <h4 class="border-b border-slate-800 pb-1 text-xs font-semibold uppercase tracking-wide text-emerald-300">{{ group.label }}</h4>
+                  <div class="grid gap-x-4 gap-y-1 sm:grid-cols-2 xl:grid-cols-3">
+                    <label
+                      v-for="key in group.keys"
+                      :key="`${group.label}-${key}`"
+                      class="grid grid-cols-[minmax(0,1fr)_3.5rem_auto_3.5rem] items-center gap-1.5 rounded px-1 py-1 text-xs text-slate-300 hover:bg-white/5"
+                    >
+                      <span class="truncate" :title="attributeLabel(key)">{{ attributeLabel(key) }}</span>
+                      <UiInput v-model="attributeDraft(key).min" type="number" min="0" max="20" step="1" :aria-label="`${attributeLabel(key)} minimum`" class="w-full rounded border border-slate-700 bg-slate-950 px-1.5 py-1 text-right text-slate-200 outline-none focus:border-emerald-400" @input="commit()" />
+                      <span class="text-slate-600">–</span>
+                      <UiInput v-model="attributeDraft(key).max" type="number" min="0" max="20" step="1" :aria-label="`${attributeLabel(key)} maximum`" class="w-full rounded border border-slate-700 bg-slate-950 px-1.5 py-1 text-right text-slate-200 outline-none focus:border-emerald-400" @input="commit()" />
+                    </label>
+                  </div>
+                </section>
+              </div>
+              <p v-else class="text-xs text-slate-500">No player attributes are available.</p>
+            </section>
+          </div>
+        </div>
+        <footer class="flex items-center justify-between border-t border-slate-700 p-3">
+          <span class="text-xs text-slate-500">Filters update results automatically.</span>
+          <div class="flex gap-2">
+            <UiButton type="button" class="border border-slate-700 px-3 py-1.5 text-slate-300 hover:bg-white/5" @click="reset">Reset all</UiButton>
+            <UiButton type="button" class="bg-emerald-500/15 px-3 py-1.5 text-emerald-200 hover:bg-emerald-500/25" @click="closeAdvanced">Done</UiButton>
+          </div>
+        </footer>
+      </section>
+    </div>
+  </Teleport>
 </template>

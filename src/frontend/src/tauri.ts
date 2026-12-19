@@ -1,4 +1,5 @@
 // Keep the existing scouting views independent of the desktop transport.
+import { beginOperation } from './lib/activity';
 const invoke = (window as unknown as {
   __TAURI__?: { core: { invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> } };
 }).__TAURI__?.core.invoke;
@@ -8,9 +9,14 @@ const wails = (window as unknown as {
 
 if (invoke || wails) {
   const unsupported = () => Promise.reject(new Error('This action requires a live game integration.'));
-  const call = <T>(method: string, args: unknown[], command: string, legacyArgs?: Record<string, unknown>): Promise<T> => {
-    if (wails?.[method]) return wails[method](...args);
-    return invoke ? invoke(command, legacyArgs) : unsupported();
+  const call = async <T>(method: string, args: unknown[], command: string, legacyArgs?: Record<string, unknown>): Promise<T> => {
+    const finish = ['Status', 'FMStatus', 'Dashboard', 'ReadDumpChunk'].includes(method) ? () => {} : beginOperation();
+    try {
+      if (wails?.[method]) return await wails[method](...args);
+      return await (invoke ? invoke<T>(command, legacyArgs) : unsupported());
+    } finally {
+      finish();
+    }
   };
   const begin = new Set<(id: number) => void>();
   const chunk = new Set<(data: ArrayBuffer, received: number, total: number, id: number) => void>();
@@ -90,6 +96,7 @@ if (invoke || wails) {
     dumpAck: () => { /* Pull-based IPC already waits for each chunk. */ },
     scanGame: () => call('ScanGame', [], 'refresh'),
     loadGameShortlist: () => call('LoadGameShortlist', [], 'load_game_shortlist'),
+    goToPlayerScreen: id => call('GoToPlayerScreen', [id], 'go_to_player_screen', { id }),
     checkInterest: (ids, club) => call('CheckInterest', [ids, club], 'check_interest', { ids, club }),
     fmStatus: () => call('FMStatus', [], 'fm_status'),
     diagnostics: () => call('Diagnostics', [], 'diagnostics'),

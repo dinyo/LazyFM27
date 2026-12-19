@@ -2,7 +2,7 @@
 import UiCheckbox from '../components/ui/UiCheckbox.vue';
 import UiButton from '../components/ui/UiButton.vue';
 import UiIcon from '../components/ui/UiIcon.vue';
-import { computed, ref, watch } from 'vue';
+import { computed, ref } from 'vue';
 import { state, applyFilters, saveShortlist } from '../stores/state';
 import DataTable from '../components/DataTable.vue';
 import type { Column } from '../components/DataTable.vue';
@@ -30,7 +30,7 @@ import {
   valueBefore,
 } from '../lib/models';
 
-withDefaults(defineProps<{ mode?: 'players' | 'myplayer' }>(), { mode: 'players' });
+const props = withDefaults(defineProps<{ mode?: 'players' | 'myplayer' }>(), { mode: 'players' });
 
 const columns = computed<Column[]>(() => [
   { key: 'sl', label: 'Shortlist', width: 34, star: true },
@@ -74,28 +74,28 @@ const columns = computed<Column[]>(() => [
     },
   },
   { key: 'valueBefore', label: 'Value before', width: 115, align: 'right', format: (_v, row) => fmtMoney(valueBefore(row)) },
+  { key: 'expires', label: 'Expires', width: 110, format: (_v, row) => fmtDate(row.expires) },
+  { key: 'wage', label: 'Wage', width: 100, align: 'right', format: (_v, row) => fmtWage(row.wage) },
   { key: 'value', label: 'Value', width: 155, align: 'right', format: (_v, row) => fmtMoney(row.value) },
+  { key: 'minimumFeeReleaseClause', label: 'Minimum fee release clause', width: 190, align: 'right', format: (_v, row) => fmtMoney(row.minimumFeeReleaseClause) },
+  { key: 'fee', label: 'Asking price', width: 175, align: 'right', format: (_v, row) => fmtMoney(row.fee) },
   {
     key: 'minimumBidEstimate',
-    label: 'Min bid (est.)',
+    label: 'Min bid',
     width: 140,
     align: 'right',
     format: (_v, row) => fmtMoney(minimumBidEstimate(row)?.amount),
     sortValue: row => minimumBidEstimate(row)?.amount ?? null,
     title: minimumBidEstimateTitle,
   },
-  { key: 'minimumFeeReleaseClause', label: 'Minimum fee release clause', width: 190, align: 'right', format: (_v, row) => fmtMoney(row.minimumFeeReleaseClause) },
-  { key: 'fee', label: 'Asking price', width: 175, align: 'right', format: (_v, row) => fmtMoney(row.fee) },
-  { key: 'wage', label: 'Wage', width: 100, align: 'right', format: (_v, row) => fmtWage(row.wage) },
-  ...(state.mode === 'myplayer' ? [{
+  trialColumn,
+  ...(props.mode === 'myplayer' ? [{
     key: 'playingTimeHappiness',
     label: 'Playing time',
     width: 170,
     format: (_v: unknown, row: any) =>
       row.playingTimeHappiness == null ? '–' : String(row.playingTimeHappinessStatus || row.playingTimeHappiness),
   }] : []),
-  { key: 'expires', label: 'Expires', width: 110, format: (_v, row) => fmtDate(row.expires) },
-  trialColumn,
   { key: 'status', label: 'Status', width: 110, format: (_v, row) => statusFlags(row).join(', ') || '–' },
   { key: 'clubRep', label: 'Club Rep', width: 85, align: 'right', defHidden: true },
   { key: 'worldRep', label: 'World Rep', width: 85, align: 'right', defHidden: true },
@@ -103,14 +103,9 @@ const columns = computed<Column[]>(() => [
   { key: 'foot', label: 'Foot', width: 75, defHidden: true, format: (_v, row) => footLabel(row) },
 ]);
 
-const rows = computed(() => {
-  return (state.filtered as any[]) ?? [];
-});
+const rows = computed<any[]>((previous) => state.mode === props.mode ? state.filtered : previous ?? []);
 const selectedIds = ref<Set<number>>(new Set());
 const sidebar = ref<InstanceType<typeof FilterSidebar>>();
-const showFilters = ref(true);
-
-watch(() => state.mode, () => applyFilters(), { immediate: true });
 
 function addSelectedToShortlist(): void {
   if (!selectedIds.value.size) return;
@@ -129,12 +124,8 @@ const wailsHost = window.api?.host === 'wails';
 
 <template>
   <section class="flex h-full min-h-0 gap-3">
-    <div class="flex shrink-0 flex-col gap-2" :class="showFilters ? 'w-64' : 'w-auto'">
-      <UiButton class="justify-between gap-3" :class="showFilters ? 'w-full' : ''" @click="showFilters = !showFilters">
-        <span>{{ showFilters ? 'Hide filters' : 'Show filters' }}</span>
-        <UiIcon :name="showFilters ? 'chevron-left' : 'chevron-right'" />
-      </UiButton>
-      <FilterSidebar v-show="showFilters" ref="sidebar" :mode="mode" :selected-ids="selectedIds" class="min-h-0 flex-1" />
+    <div class="flex w-64 shrink-0 flex-col gap-2">
+      <FilterSidebar ref="sidebar" :mode="mode" :selected-ids="wailsHost ? undefined : selectedIds" class="min-h-0 flex-1" />
     </div>
     <div class="flex min-h-0 min-w-0 flex-1 flex-col gap-2">
       <div v-if="state.mode === 'myplayer'" class="flex flex-wrap items-center gap-3 rounded-md border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-300">
@@ -162,6 +153,6 @@ const wailsHost = window.api?.host === 'wails';
         @update:selected-ids="selectedIds = $event"
       />
     </div>
-    <PlayerPreview v-if="state.selected" :player="state.selected" @close="state.selected = null" />
+    <PlayerPreview v-if="state.mode === mode && state.selected" :player="state.selected" @close="state.selected = null" />
   </section>
 </template>

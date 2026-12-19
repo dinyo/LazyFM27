@@ -11,7 +11,8 @@ test('built-in presets use the requested display order and labels', () => {
     match[2],
   ]);
   assert.deepEqual(entries, [
-    ['default_new_method', 'Default Method'],
+    ['default_meta_v2', 'FM27 Meta v2'],
+    ['default_new_method', 'Default Method (Legacy)'],
     ['default_original', 'FMArena Weight'],
     ['default_gk_mod', 'FMArena - GK Calibrated'],
   ]);

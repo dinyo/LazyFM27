@@ -2,6 +2,7 @@ import { computed, reactive } from 'vue';
 import original from '../presets/default_original.json';
 import gkMod from '../presets/default_gk_mod.json';
 import newMethod from '../presets/default_new_method.json';
+import metaV2 from '../presets/meta_v2';
 import direct from '../presets/default_direct.json';
 import * as models from './models';
 
@@ -33,11 +34,17 @@ export type BuiltIn = { key: string; label: string; note: string; data: PresetDa
 
 const asPreset = (json: unknown): PresetData => JSON.parse(JSON.stringify(json)) as PresetData;
 
-/** The three shipped presets. `direct` is kept for reference but is not offered as a built-in. */
+/** The first preset is the default when no saved selection exists. */
 export const builtIns: BuiltIn[] = [
   {
+    key: 'default_meta_v2',
+    label: 'FM27 Meta v2',
+    note: 'Default. Position-specific weights and diminishing returns for selected attributes.',
+    data: asPreset(metaV2),
+  },
+  {
     key: 'default_new_method',
-    label: 'Default Method',
+    label: 'Default Method (Legacy)',
     note: 'Calibrated weights plus measured attribute-pair synergies.',
     data: asPreset(newMethod),
   },

@@ -32,16 +32,33 @@ test('reserve team players are included when the reserve team is selected', () =
   );
 });
 
-test('youth team players are included when the youth team is selected', () => {
+test('U21 and U23 team players are included when reserves are selected', () => {
   const players = [
     { id: 1, clubId: 10, teamType: 10 },
     { id: 2, clubId: 10, teamType: 0 },
     { id: 3, clubId: 20, teamType: 10 },
+    { id: 4, clubId: 10, teamType: 12 },
+    { id: 5, clubId: 20, teamType: 12 },
+  ];
+
+  assert.deepEqual(
+    myClubPlayers(players, { myClubId: 10 }, ['res']).map((player) => player.id),
+    [1, 4],
+  );
+});
+
+test('U18 and U19 team players are included when youth is selected', () => {
+  const players = [
+    { id: 1, clubId: 10, teamType: 11 }, // U18
+    { id: 2, clubId: 10, teamType: 13 }, // U19/youth
+    { id: 3, clubId: 10, teamType: 10 }, // U21
+    { id: 4, clubId: 10, teamType: 12 }, // U23
+    { id: 5, clubId: 10, teamType: 10, isYouth: true }, // explicit youth flag
   ];
 
   assert.deepEqual(
     myClubPlayers(players, { myClubId: 10 }, ['youth']).map((player) => player.id),
-    [1],
+    [1, 2, 5],
   );
 });
 
@@ -58,7 +75,7 @@ test('club names match when a usable club ID is unavailable', () => {
   );
 });
 
-test('owner club ID matches players loaned out by the manager club', () => {
+test('players loaned out remain included in their owner club squad', () => {
   const players = [
     { id: 1, clubId: 20, ownerClubId: 10, teamType: 0 },
     { id: 2, clubId: 20, ownerClubId: 30, teamType: 0 },
@@ -68,6 +85,23 @@ test('owner club ID matches players loaned out by the manager club', () => {
     myClubPlayers(players, { myClubId: 10 }, ['first']).map((player) => player.id),
     [1],
   );
+});
+
+test('loaned players use the owner squad group instead of the borrowing club group', () => {
+  const players = [{ id: 1, club: 'Chelsea', ownerClub: 'City', teamType: 0, ownerTeamType: 11 }];
+  assert.deepEqual(myClubPlayers(players, { myClub: 'City' }, ['youth']).map(p => p.id), [1]);
+  assert.deepEqual(myClubPlayers(players, { myClub: 'City' }, ['first']), []);
+});
+
+test('same-name mens and womens squads remain separate', () => {
+  const players = [
+    { id: 1, club: 'City', teamType: 0 },
+    { id: 2, club: 'City', teamType: 0, gender: 1 },
+    { id: 3, club: 'Other', ownerClub: 'City', teamType: 0 },
+  ];
+  assert.deepEqual(myClubPlayers(players, { myClub: 'City', myClubGender: 0 }, ['first']).map(p => p.id), [1, 3]);
+  assert.deepEqual(myClubPlayers(players, { myClub: 'City', myClubGender: 1 }, ['first']).map(p => p.id), [2]);
+  assert.deepEqual(myClubPlayers(players, { myClubId: 10, myClub: 'City', myClubGender: 0 }, ['first'], 1).map(p => p.id), [2]);
 });
 
 test('unknown team groups never match selected teams while valid and own-club filters remain', () => {

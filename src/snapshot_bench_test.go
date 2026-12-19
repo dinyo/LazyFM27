@@ -64,3 +64,33 @@ func BenchmarkSnapshot(b *testing.B) {
 		b.Logf("decode %s, enrich %s, encode %s, bytes %d", decoded.Sub(start), enriched.Sub(decoded), time.Since(enriched), len(out))
 	}
 }
+
+func BenchmarkListQuery(b *testing.B) {
+	path := os.Getenv("SNAPSHOT_FILE")
+	if path == "" {
+		b.Skip("set SNAPSHOT_FILE to a local dump.json")
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		b.Fatal(err)
+	}
+	var dump object
+	if err := json.Unmarshal(raw, &dump); err != nil {
+		b.Fatal(err)
+	}
+	adaptScoutDump(dump)
+	app := &App{domainSnapshot: dump}
+	request := object{"mode": "players", "sortKey": "ca", "sortDir": -1, "genderPreference": "men"}
+	for b.Loop() {
+		ids, err := app.ApplyDomainFilters(request)
+		if err != nil {
+			b.Fatal(err)
+		}
+		data, err := json.Marshal(ids)
+		if err != nil {
+			b.Fatal(err)
+		}
+		b.ReportMetric(float64(len(data)), "bytes/result")
+		b.ReportMetric(float64(len(ids)), "rows/result")
+	}
+}

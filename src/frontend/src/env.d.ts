@@ -60,6 +60,7 @@ interface AppApi {
   dumpAck(id: number): void;
   scanGame(): Promise<{ started: boolean }>;
   loadGameShortlist(): Promise<{ ok: boolean; ids?: number[]; gameVersion?: string | null; error?: string }>;
+  goToPlayerScreen(id: number): Promise<{ ok: boolean }>;
   fmStatus(): Promise<{ running: boolean }>;
   diagnostics(): Promise<string>;
   clearData(): Promise<{ ok: boolean; removed?: string[]; error?: string }>;

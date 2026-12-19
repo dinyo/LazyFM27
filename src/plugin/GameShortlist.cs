@@ -51,6 +51,7 @@ internal static class GameShortlist
         var table = new PersonTableFinder(m, Layout, reportProgress: false).FindAt(signature)
             ?? throw new InvalidOperationException("Player database changed. Run Scan game again.");
         var players = new Dictionary<ulong,uint>(table.Count * 2);
+        var indices = new Dictionary<uint,uint>(table.Count);
         foreach (ulong person in table.Pointers)
         {
             var cls = m.Classify(m.Ptr(person), person, Layout);
@@ -61,10 +62,13 @@ internal static class GameShortlist
                 m.U16(block + Layout.PLAO_PA) is < 1 or > 200) continue;
             players[person] = players[block] = uid;
         }
-        return (FindSession(m, vt, players), m.GameVersionInfo().version);
+        for (int i = 0; i < table.Pointers.Count; i++)
+            if (players.TryGetValue(table.Pointers[i], out uint uid))
+                indices[(uint)table.Slots[i]] = uid;
+        return (FindSession(m, vt, players, indices), m.GameVersionInfo().version);
     }
 
-    private static uint[] FindSession(ProcessMemory m, ulong vt, Dictionary<ulong,uint> players)
+    private static uint[] FindSession(ProcessMemory m, ulong vt, Dictionary<ulong,uint> players, Dictionary<uint,uint> indices)
     {
         byte[] buffer = new byte[8 << 20];
         byte[] needle = BitConverter.GetBytes(vt);
@@ -85,21 +89,21 @@ internal static class GameShortlist
                 ulong start = m.Ptr(obj + 16), end = m.Ptr(obj + 24);
                 if (start == 0 || end <= start || (end - start) % 8 != 0 ||
                     end - start > MaxPlayers * 8 || (start == first && end == last)) continue;
-                var rows = Resolve(m, players, start, end);
+                var rows = Resolve(m, players, indices, start, end);
                 if (rows == null) continue;
                 if (ids != null) throw new InvalidOperationException("Multiple player lists found. Reopen Scouting > Shortlist and retry.");
                 (session, first, last, ids) = (obj, start, end, rows);
             }
         }
         if (ids == null) throw new InvalidOperationException("Keep a non-empty Scouting > Shortlist open in FM and retry.");
-        var check = Resolve(m, players, first, last);
+        var check = Resolve(m, players, indices, first, last);
         if (check == null || !ids.SequenceEqual(check) || m.Ptr(session) != vt ||
             m.Ptr(session + 16) != first || m.Ptr(session + 24) != last)
             throw new InvalidOperationException("Player list changed during import. Retry.");
         return ids;
     }
 
-    private static uint[] Resolve(ProcessMemory m, Dictionary<ulong,uint> players, ulong start, ulong end)
+    private static uint[] Resolve(ProcessMemory m, Dictionary<ulong,uint> players, Dictionary<uint,uint> indices, ulong start, ulong end)
     {
         var bytes = new byte[(int)(end - start)];
         if (!m.ReadBlock(start, bytes, bytes.Length)) return null;
@@ -110,6 +114,15 @@ internal static class GameShortlist
             if (entry == 0) return null;
             if (!players.TryGetValue(entry, out uint id))
             {
+                // FM 27.2.1 shortlist records: database index at +0x20,
+                // UID at +0x24. Require both to identify the same live player.
+                uint index = m.U32(entry + 0x20), uid = m.U32(entry + 0x24);
+                if (uid != 0 && uid != uint.MaxValue &&
+                    indices.TryGetValue(index, out uint expected) && expected == uid)
+                {
+                    ids.Add(uid);
+                    continue;
+                }
                 for (ulong offset = 0; offset <= 0x100; offset += 8)
                     if (players.TryGetValue(m.Ptr(entry + offset), out id)) break;
                 if (id == 0)

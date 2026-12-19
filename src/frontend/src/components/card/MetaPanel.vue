@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import { Tooltip } from '@vase-ui/vue/tooltip';
-import { state } from '../../stores/state';
+import { applyFilters, state } from '../../stores/state';
 import { metaScoreWithSynergy, synergyBonus } from '../../lib/presets';
 import { META_POSITIONS, metaPaScore, metaScoresByPosition, normalizeMetaPosition } from '../../lib/models';
 import { metricValueColorClass } from '../../lib/rankings';
@@ -23,14 +23,26 @@ const viewPos = computed({
   set: (v: string) => {
     state.metaViewPos = v === 'best' ? null : normalizeMetaPosition(v);
     try { localStorage.setItem('fm27ms_metaviewpos', state.metaViewPos || ''); } catch { /* storage unavailable */ }
-    // metaScore caches per player; drop the cache so the new view position is used at once.
-    for (const p of state.players) p._meta = undefined;
+    // Scores already have separate caches per position; changing the view does
+    // not require touching every player.
+    if (['players', 'myplayer', 'shortlist', 'staff'].includes(state.mode)) applyFilters();
   },
 });
 
 const score = computed(() => metaScoreWithSynergy(props.player));
 const bonus = computed(() => synergyBonus(props.player));
-const positionScores = computed(() => metaScoresByPosition(props.player, props.player?.attrs ?? null));
+const attackOrder = ['ST', 'AML', 'AMC', 'AMR', 'ML', 'MC', 'MR', 'DM', 'WBL', 'WBR', 'DL', 'DC', 'DR', 'GK'];
+const positionScores = computed(() => {
+  const player = props.player;
+  // The compact panel only needs the effective scores already in the snapshot.
+  const scores = player?._domain?.metaByPosition;
+  const rows = props.compact && scores
+    ? Object.keys(scores).map(pos => ({
+        pos, prof: player.posProficiency?.[pos] ?? null, effectiveMeta: scores[pos],
+      }))
+    : [...metaScoresByPosition(player, player?.attrs ?? null)];
+  return rows.sort((a, b) => (b.prof ?? 0) - (a.prof ?? 0) || attackOrder.indexOf(a.pos) - attackOrder.indexOf(b.pos));
+});
 const compactPositionColumns = computed(() => {
   const split = Math.ceil(positionScores.value.length / 2);
   return [
@@ -52,21 +64,8 @@ const tableColumns: TanStackTableColumn<any>[] = [
     cellClass: (value) => value == null ? 'text-slate-500' : 'text-slate-300',
   },
   {
-    key: 'meta',
-    label: 'Meta',
-    width: 70,
-    align: 'right',
-    format: (value) => fmt(value as number | null),
-    cellClass: (value, row) => metricValueColorClass(
-      'meta',
-      value == null ? null : Number(value),
-      'players',
-      row?.pos,
-    ),
-  },
-  {
     key: 'effectiveMeta',
-    label: 'Eff',
+     label: 'Effective meta',
     width: 70,
     align: 'right',
     format: (value) => fmt(value as number | null),
@@ -123,21 +122,19 @@ const tableColumns: TanStackTableColumn<any>[] = [
           class="min-w-0 overflow-hidden rounded-md border border-slate-700/80 bg-slate-900/70"
           :class="compactPositionColumns.length === 1 ? 'col-span-2' : ''"
         >
-          <div class="grid grid-cols-[2rem_2rem_minmax(0,1fr)_minmax(0,1fr)] gap-x-1 bg-slate-800 px-1.5 py-1 text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+          <div class="grid grid-cols-[2rem_2rem_minmax(0,1fr)] gap-x-1 bg-slate-800 px-2 py-2 text-[10px] font-semibold uppercase tracking-wide text-slate-400">
             <span>Pos</span>
             <span class="text-right" title="Proficiency">Prof</span>
-            <span class="text-right" title="Meta">Meta</span>
-            <span class="text-right" title="Effective meta">Eff</span>
+            <span class="text-right" title="Effective meta">Eff Meta</span>
           </div>
           <div
             v-for="(row, index) in rows"
             :key="row.pos"
-            class="grid grid-cols-[2rem_2rem_minmax(0,1fr)_minmax(0,1fr)] items-center gap-x-1 px-1.5 py-1 text-xs tabular-nums"
+            class="grid grid-cols-[2rem_2rem_minmax(0,1fr)] items-center gap-x-1 px-2 py-2 text-xs tabular-nums"
             :class="index % 2 ? 'bg-slate-800/40' : ''"
           >
             <span class="min-w-0 truncate font-medium text-slate-300">{{ row.pos }}</span>
             <span class="text-right text-slate-400">{{ row.prof ?? '–' }}</span>
-            <span class="text-right" :class="metricValueColorClass('meta', row.meta, 'players', row.pos)">{{ fmt(row.meta) }}</span>
             <span class="text-right" :class="metricValueColorClass('meta', row.effectiveMeta, 'players', row.pos)">{{ fmt(row.effectiveMeta) }}</span>
           </div>
         </div>

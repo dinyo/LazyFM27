@@ -36,6 +36,35 @@ function apply(players, filters) {
     posMinProf: 15,
     ageMin: 0,
     ageMax: 99,
+    heightMin: 0,
+    heightMax: 999,
+    foot: '',
+    caMin: 0,
+    caMax: 999,
+    paMin: 0,
+    paMax: 999,
+    metaMin: 0,
+    metaMax: 99,
+    metaPaMin: 0,
+    metaPaMax: 99,
+    valueMin: null,
+    valueMax: null,
+    feeMin: null,
+    feeMax: null,
+    wageMin: null,
+    wageMax: null,
+    gender: '',
+    euOnly: false,
+    myClubOnly: false,
+    shortlistOnly: false,
+    freeOnly: false,
+    listedOnly: false,
+    loanStatus: '',
+    setForReleaseOnly: false,
+    notForSaleOnly: false,
+    transferStatus: '',
+    contract: '',
+    advF: [],
     ...filters,
   });
   applyFilters();
@@ -52,6 +81,32 @@ test('minimum proficiency filters selected positions without disturbing other fi
   assert.deepEqual(apply(players, { pos: ['DC'], posMinProf: 15, ageMin: 18 }), [1]);
   assert.deepEqual(apply(players, { pos: ['DC'], posMinProf: 18, ageMin: 18 }), []);
   assert.deepEqual(apply(players, { pos: [], posMinProf: 18, ageMin: 18 }), [1, 2]);
+});
+
+test('loan status filters players by current and parent clubs', () => {
+  const players = [
+    { id: 1, name: 'Loaned', club: 'Borrowing FC', ownerClub: 'Parent FC' },
+    { id: 2, name: 'Not loaned', club: 'Parent FC', ownerClub: 'Parent FC' },
+    { id: 3, name: 'Same club spelling', club: 'Parent FC', ownerClub: 'parent fc' },
+    { id: 4, name: 'No parent club', club: 'Free FC' },
+  ];
+
+  assert.deepEqual(apply(players, { loanStatus: 'loan' }), [1]);
+  assert.deepEqual(apply(players, { loanStatus: 'notLoan' }), [2, 3, 4]);
+});
+
+test('advanced attribute ranges include player personality fields', () => {
+  const players = [
+    { id: 1, name: 'Low ambition', attrs: { AerialReach: 14 }, ambition: 10 },
+    { id: 2, name: 'High ambition', attrs: { AerialReach: 17 }, ambition: 18 },
+  ];
+
+  assert.deepEqual(apply(players, {
+    advF: [
+      { k: 'AerialReach', min: 15, max: 20 },
+      { k: 'Ambition', min: 15, max: 20 },
+    ],
+  }), [2]);
 });
 
 test('legacy position arrays are used when proficiency data is absent or empty', () => {
@@ -82,7 +137,7 @@ test('minimum proficiency follows superscout24 parseInt semantics', () => {
   assert.deepEqual(apply(players, { pos: ['DC'], posMinProf: '15.9' }), [1, 2]);
 });
 
-test('removed filter groups no longer affect player results', () => {
+test('advanced physical, financial and attribute filters narrow player results', () => {
   const players = [
     {
       ...player(1),
@@ -104,17 +159,19 @@ test('removed filter groups no longer affect player results', () => {
     },
   ];
 
-  assert.deepEqual(apply(players, {
-    wonderkidOnly: true,
-    role: 'af',
-    heightMin: 190,
-    heightMax: 210,
-    foot: 'Right',
-    valueMax: 2_000_000,
-    feeMax: 1_000_000,
-    wageMax: 2_000,
-    advF: [{ k: 'acceleration', min: 19, max: null }],
-  }), [1, 2]);
+  assert.deepEqual(apply(players, { heightMin: 190, heightMax: 210, foot: 'right' }), [2]);
+  assert.deepEqual(apply(players, { valueMax: 2_000_000, feeMax: 1_000_000, wageMax: 2_000 }), [1]);
+  assert.deepEqual(apply(players, { advF: [{ k: 'acceleration', min: 19, max: null }] }), [2]);
+});
+
+test('gender preference filters results unless a specific filter is chosen', () => {
+  const players = [player(1), { ...player(2), gender: 1 }];
+  state.genderPreference = 'men';
+  assert.deepEqual(apply(players, {}), [1]);
+  state.genderPreference = 'women';
+  assert.deepEqual(apply(players, {}), [2]);
+  state.genderPreference = 'both';
+  assert.deepEqual(apply(players, { gender: 'v' }), [2]);
 });
 
 test('position proficiency can include positions omitted from the display list', () => {

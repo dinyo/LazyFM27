@@ -16,6 +16,7 @@ internal static class SnapshotCapture
     internal static string MyClub;       // club of the human manager
     internal static string ManagerName;  // name of the human manager
     internal static int MyClubRep;       // reputation of your club (~0..10000)
+    internal static int? MyClubGender;
     // All human managers (network/multiplayer save): the app then lets the user choose.
     internal static List<(string name, string club, int rep)> HumanManagers = new();
     internal static int GameYear;        // derived current season year
@@ -229,7 +230,7 @@ internal static class SnapshotCapture
         // the badge, "My club" filter and history must not silently carry over from
         // the previous career.
         GameDate = null;   // do not let a previous dump/save date carry over into AgeFrom
-        MyClub = null; ManagerName = null; MyClubRep = 0; HumanManagers = new();
+        MyClub = null; ManagerName = null; MyClubRep = 0; MyClubGender = null; HumanManagers = new();
         GameYear = 0; ClubCount = 0; LinkedViaSquad = 0; VtGp = 0;
         DiagMyTeam = 0; DateVotes = new(); AllOffHist = new();
         DiagStaffRaw = 0; DiagStaffAlsoPlayer = 0;
@@ -679,8 +680,9 @@ internal static class SnapshotCapture
         // entries resolved by PROBING against the known PersonRecord addresses (the
         // entries are not person pointers; name resolution gave noise, but a pointer
         // field inside them points to the player). Yields the real team per player
-        // (tt: 0=first, 3=reserves, 11=U18) and the team division (youth players ->
-        // youth competition). All teams also vote on the in-game date via [team+0xA0]+0x94.
+        // (tt: 0=first, 3=reserves, 10=U21, 12=U23, 11=U18) and the team division.
+        // Youth status itself comes from the person's explicit flag. All teams also vote
+        // on the in-game date via [team+0xA0]+0x94.
         DateVotes = new Dictionary<uint, int>();
         foreach (ulong club in clubAddrs)
         {
@@ -833,6 +835,15 @@ internal static class SnapshotCapture
         if (me.obj == 0 && managers.Count > 0) me = managers[0];
         ManagerName = me.name;
         if (MyClub == null) { MyClub = me.club; MyClubRep = me.rep; }
+        // Manager gender does not identify the squad's gender. Use players whose
+        // current contract points to the exact human-managed team instead.
+        if (DiagMyTeam != 0 && HumanManagers.Count <= 1)
+        {
+            var genders = players.Values.Where(p => p.PersonAddr != 0 &&
+                mem.Ptr(mem.Ptr(p.PersonAddr + F.PERO_FULL_CONTRACT) + F.CON_TEAM) == DiagMyTeam)
+                .Select(p => p.Gender).Distinct().ToArray();
+            if (genders.Length == 1) MyClubGender = genders[0];
+        }
         if (HumanManagers.Count > 1)
             ScanLog.Info($"Network save: {HumanManagers.Count} human managers ({string.Join(", ", HumanManagers.Select(h => $"{h.name}/{h.club}"))}) — the app lets you choose.");
         ScanLog.Info($"Manager: {ManagerName ?? "?"} · club: {MyClub ?? "?"} (rep {MyClubRep}) · " +
@@ -841,9 +852,21 @@ internal static class SnapshotCapture
         // The club objects were already discovered for squad linking. Materialize their
         // native details and finance fields now so the dump contains a real club catalog
         // instead of forcing the web app to synthesize clubs from player names.
-        var clubCatalog = ReadClubCatalog(mem, clubs);
+        var nationNamesByAddress = new Dictionary<ulong, string>();
+        foreach (var person in players.Values.Concat(staff.Values))
+        {
+            if (person.PersonAddr == 0) continue;
+            ulong nation = mem.Ptr(person.PersonAddr + F.PERO_NATION);
+            if (nation == 0 || nationNamesByAddress.ContainsKey(nation)) continue;
+            string nationName = mem.IndirectString(nation + F.NATION_SHORT_NAME)
+                             ?? mem.IndirectString(nation + F.NATION_NAME);
+            if (!string.IsNullOrWhiteSpace(nationName))
+                nationNamesByAddress[nation] = nationName;
+        }
+        var clubCatalog = ReadClubCatalog(mem, clubs, nationNamesByAddress);
         SnapshotCapture.ClubCount = clubCatalog.Count;
-        ScanLog.Info($"Club catalog: {clubCatalog.Count:N0} clubs with native records.");
+        ScanLog.Info($"Club catalog: {clubCatalog.Count:N0} clubs with native records, " +
+                     $"{clubCatalog.Count(c => !string.IsNullOrWhiteSpace(c.Nation)):N0} with nation.");
 
         // Derive the current season year from the data: each year's youth intake creates
         // a large cohort of ~16-year-olds. The highest birth year with a large +16 cohort
@@ -995,6 +1018,7 @@ internal static class SnapshotCapture
         e.Age = AgeFrom(e.BirthYear, e.BirthDoy);
         e.Nat = ReadNation(m, PersonRecord);
         e.NatId = ReadNationId(m, PersonRecord);
+        e.IsYouth = (m.U8(PersonRecord + F.PERO_YOUTH_FLAGS) & F.YOUTH_PLAYER_BIT) != 0;
         e.Height = m.U16(pl + F.PLAO_HEIGHT);
         if (e.Height is < 140 or > 220) e.Height = 0;
 
@@ -1211,7 +1235,7 @@ internal static class SnapshotCapture
         // Loaned players also appear in a squad of the parent club. Remember that
         // team separately: TeamType is the team at the loan club (usually 0), but
         // "My club -> first team" needs to know whether he was loaned from the A squad,
-        // the U21 or the U18. (The contract team is no help: it is nearly always the
+        // the U21/U23 or the U18. (The contract team is no help: it is nearly always the
         // main team, even for youth players — measured 05-11.)
         players.TryGetValue(uid, out var pe);
         string parent = pe?.OwnerClub;
@@ -1515,10 +1539,15 @@ internal static class SnapshotCapture
     // Club discovery is shared with the squad linker above. The native club record
     // points to a details object (+0x100) and a finance object (+0x150); those
     // objects are where the values shown on the FM club screen live.
-    private static List<ClubRecord> ReadClubCatalog(ProcessMemory m, IEnumerable<ulong> addresses)
+    private static List<ClubRecord> ReadClubCatalog(
+        ProcessMemory m,
+        IEnumerable<ulong> addresses,
+        IReadOnlyDictionary<ulong, string> nationNamesByAddress)
     {
         var result = new List<ClubRecord>();
         var seenIds = new HashSet<uint>();
+        var clubPointers = new byte[0xE0];
+        var detailsPointers = new byte[0x100];
         int financePointers = 0, financeRecords = 0;
         foreach (ulong club in addresses.Distinct())
         {
@@ -1531,6 +1560,7 @@ internal static class SnapshotCapture
 
             ulong firstTeam = FirstTeamOf(m, club);
             string division = firstTeam == 0 ? null : CompNameOf(m, firstTeam);
+            string nation = ClubNationOf(m, club, nationNamesByAddress, clubPointers, detailsPointers);
             int teamRep = firstTeam == 0 ? 0 : m.U16(firstTeam + (ulong)F.TEAM_REP);
             if (teamRep is < 1 or > 10000) teamRep = 0;
             int worldRep = m.U16(club + (ulong)F.CLUB_WORLD_REP);
@@ -1548,6 +1578,7 @@ internal static class SnapshotCapture
                 Id = id,
                 Name = name,
                 ShortName = m.IndirectString(club + (ulong)F.CLUB_SHORT_NAME),
+                Nation = nation,
                 Division = division,
                 Reputation = teamRep > 0 ? teamRep : null,
                 WorldReputation = worldRep > 0 ? worldRep : null,
@@ -1565,6 +1596,39 @@ internal static class SnapshotCapture
         }
         ScanLog.Info($"Club finance records: {financeRecords:N0}/{financePointers:N0} finance pointers passed the FM27 value checks.");
         return result;
+    }
+
+    // Find an exact pointer to a Nation object already verified through player records.
+    // This reads the native relationship without inventing a club-field offset.
+    private static string ClubNationOf(
+        ProcessMemory m,
+        ulong club,
+        IReadOnlyDictionary<ulong, string> nationNamesByAddress,
+        byte[] clubPointers,
+        byte[] detailsPointers)
+    {
+        if (m.ReadBlock(club + 0x20, clubPointers, clubPointers.Length))
+        {
+            string name = FindNationPointer(clubPointers, nationNamesByAddress);
+            if (name != null) return name;
+        }
+
+        ulong details = m.Ptr(club + F.CLUB_DETAILS);
+        if (details >= 0x10000 && m.ReadBlock(details, detailsPointers, detailsPointers.Length))
+            return FindNationPointer(detailsPointers, nationNamesByAddress);
+        return null;
+    }
+
+    private static string FindNationPointer(
+        byte[] pointers,
+        IReadOnlyDictionary<ulong, string> nationNamesByAddress)
+    {
+        for (int offset = 0; offset + sizeof(ulong) <= pointers.Length; offset += sizeof(ulong))
+        {
+            ulong nation = BitConverter.ToUInt64(pointers, offset);
+            if (nationNamesByAddress.TryGetValue(nation, out string name)) return name;
+        }
+        return null;
     }
 
     private static bool FinanceLooksReal(ProcessMemory m, ulong finance)
@@ -1649,6 +1713,7 @@ internal static class SnapshotCapture
         j.Prop("manager", ManagerName);
         j.Prop("myClub", MyClub);
         j.Prop("myClubRep", MyClubRep);
+        if (MyClubGender.HasValue) j.Prop("myClubGender", MyClubGender.Value);
         if (HumanManagers.Count > 1)
         {
             j.Key("managers"); j.BeginArr();
@@ -1757,7 +1822,8 @@ internal static class SnapshotCapture
             // Only when it differs: most players have no practiced secondary position.
             if (p.PosNat.Count != p.PosArr.Count)
             { j.Key("posNat"); j.BeginArr(); foreach (var x in p.PosNat) j.Val(x); j.EndArr(); }
-            if (p.TeamType >= 0) j.Prop("teamType", p.TeamType);   // 0=first, ~3=reserves, >=10=youth
+            if (p.TeamType >= 0) j.Prop("teamType", p.TeamType);
+            if (p.IsYouth) j.Prop("isYouth", true);
             j.Prop("foot", p.Foot);
             if (p.Height > 0) j.Prop("height", p.Height);
             Money(j, "value", p.Value);
@@ -1831,7 +1897,7 @@ internal static class SnapshotCapture
         j.Prop("id", (long)club.Id);
         j.Prop("name", club.Name);
         j.Prop("shortName", club.ShortName);
-        j.Prop("nation", (string)null);
+        j.Prop("nation", club.Nation);
         j.Prop("div", club.Division);
         j.PropOpt("reputation", club.Reputation);
         j.PropOpt("worldReputation", club.WorldReputation);
@@ -1973,7 +2039,8 @@ internal sealed class PersonRecord
     public string OwnerClub;    // parent club (full contract); != Club when on loan
     public string Div;
     public int Gender;          // 0 = male, 1 = female
-    public int TeamType = -1;   // 0 = first team, ~3 = reserves, >=10 = youth; -1 = unknown
+    public int TeamType = -1;   // 0 = first, ~3 = reserves, 10 = U21, 12 = U23/reserve, 11 and >=13 = youth; -1 = unknown
+    public bool IsYouth;
     public int OwnerTeamType = -1;   // team at the parent club (squad walk); only relevant for loans
     public bool IsPlayer;
     public ushort Ca;
@@ -2021,6 +2088,7 @@ internal sealed class ClubRecord
     public uint Id;
     public string Name;
     public string ShortName;
+    public string Nation;
     public string Division;
     public long? Reputation;
     public long? WorldReputation;

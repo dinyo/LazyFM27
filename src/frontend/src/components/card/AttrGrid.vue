@@ -50,19 +50,19 @@ const contribution = (key: string) => (state.hideMeta ? null : metaAttributeCont
 </script>
 
 <template>
-  <div v-if="Object.keys(attrs).length" class="space-y-2">
-    <label v-if="canProject" class="my-0 flex items-center gap-2 text-xs text-slate-200">
+  <div v-if="Object.keys(attrs).length" class="space-y-4 pb-4">
+    <label v-if="canProject" class="mb-1 flex items-center gap-2 px-1 py-1 text-xs text-slate-200">
       <UiCheckbox v-model="showPot" aria-label="Show estimated potential" />
       Show estimated potential
     </label>
 
-    <div class="grid grid-cols-1 gap-x-3 gap-y-1.5 sm:grid-cols-2">
+    <div class="grid grid-cols-1 gap-x-4 gap-y-4 sm:grid-cols-2">
       <div
         v-for="area in areas"
         :key="area.slot"
-        class="min-w-0"
+        class="min-w-0 space-y-4"
       >
-        <section v-for="[title, keys] in area.groups" :key="title" class="space-y-1">
+        <section v-for="[title, keys] in area.groups" :key="title" class="space-y-1.5">
           <h3 class="border-b border-slate-700 pb-1 text-xs font-semibold text-emerald-300">{{ title }}</h3>
           <AttrRow
             v-for="(k, i) in existing(keys)"

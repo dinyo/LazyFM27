@@ -114,7 +114,7 @@ function draw(p: any): HTMLCanvasElement {
    if (status) { x.font = F(700, 9); const w = x.measureText(status).width + 16; rr(482 - w, 538, w, 19, 9); x.fillStyle = translucent('text-amber-400', 0.14); x.fill(); x.strokeStyle = translucent('text-amber-400', 0.5); x.lineWidth = 1; x.stroke(); put(status, F(700, 9), P.am, 482 - w + 8, 552); }
    x.strokeStyle = translucent('border-slate-700', 0.8, 'borderColor'); x.beginPath(); x.moveTo(24, 590); x.lineTo(476, 590); x.stroke();
   put('FM27' + (state.meta?.gameDate ? ' · ' + fmtDate(state.meta.gameDate) : ''), F(600, 9), P.mu, 24, 616);
-  put('FM27 MetaScout', F(800, 15), P.tx, 476, 616, 'right');
+  put('LazyFM27', F(800, 15), P.tx, 476, 616, 'right');
   return cv;
 }
 

@@ -1,4 +1,4 @@
-import { ref } from 'vue';
+import { ref, type Ref } from 'vue';
 import { state } from '../stores/state';
 import {
   metaPaScore,
@@ -14,33 +14,40 @@ type RankCache = {
   revision: number;
   classes: Map<number, string>;
   values: number[];
+  limits?: number[];
 };
 
 const cache = new WeakMap<object, Map<string, RankCache>>();
 const pending = new WeakMap<object, Set<string>>();
 const rankVersion = ref(0);
+const bands = [0.2, 0.4, 0.7, 1, 2, 5, 10, 15, 20, 30, 40, 50, 60, 70];
+const versions = new Map<string, Ref<number>>();
+function versionFor(population: RankPopulation, key: string) {
+  const id = `${population}:${key}`;
+  if (!versions.has(id)) versions.set(id, ref(0));
+  return versions.get(id)!;
+}
+
+export function tableRankVersion(population: RankPopulation): number {
+  if (window.api?.host !== 'wails') return rankVersion.value;
+  const view = positionKey();
+  return ['ca', 'pa', `meta:${view}`, `metapa:${view}`]
+    .reduce((sum, key) => sum + versionFor(population, key).value, 0);
+}
 const HEAVY_METRICS = new Set<RankedMetric>(['meta', 'metapa']);
 let domainRankDisabled = false;
 
+const bandColors = [
+  'text-emerald-300 font-extrabold', 'text-emerald-400', 'text-green-300',
+  'text-green-400', 'text-green-500', 'text-green-600', 'text-lime-400',
+  'text-lime-500', 'text-yellow-400', 'text-amber-400', 'text-orange-400',
+  'text-orange-500', 'text-red-400', 'text-red-500',
+];
 const rankClass = (rank: number, total: number): string => {
   // Rank against the complete population. The first item remains "top 0.1%"
   // even when a small dataset has no literal 0.1-percent bucket.
   const percentile = ((rank - 1) / total) * 100;
-  if (percentile < 0.2) return 'text-emerald-300 font-extrabold';
-  if (percentile < 0.4) return 'text-emerald-400';
-  if (percentile < 0.7) return 'text-green-300';
-  if (percentile < 1) return 'text-green-400';
-  if (percentile < 2) return 'text-green-500';
-  if (percentile < 5) return 'text-green-600';
-  if (percentile < 10) return 'text-lime-400';
-  if (percentile < 15) return 'text-lime-500';
-  if (percentile < 20) return 'text-yellow-400';
-  if (percentile < 30) return 'text-amber-400';
-  if (percentile < 40) return 'text-orange-400';
-  if (percentile < 50) return 'text-orange-500';
-  if (percentile < 60) return 'text-red-400';
-  if (percentile < 70) return 'text-red-500';
-  return 'text-slate-400';
+  return bandColors[bands.findIndex(limit => percentile < limit)] ?? 'text-slate-400';
 };
 
 const resolvedColors = new Map<string, string>();
@@ -112,7 +119,7 @@ function rankData(
     cache.set(rows, byKey);
   }
 
-  const key = `${metric}:${positionKey(position)}`;
+  const key = HEAVY_METRICS.has(metric) ? `${metric}:${positionKey(position)}` : metric;
   const existing = byKey.get(key);
   if (existing?.revision === metaRevision) return existing;
 
@@ -140,7 +147,7 @@ function cacheInfo(
     byKey = new Map();
     cache.set(rows, byKey);
   }
-  const key = `${metric}:${positionKey(position)}`;
+  const key = HEAVY_METRICS.has(metric) ? `${metric}:${positionKey(position)}` : metric;
   return { rows, byKey, key, existing: byKey.get(key) };
 }
 
@@ -226,6 +233,7 @@ function scheduleDomainRank(
     metric,
     population,
     position: selectedPosition || '',
+    bands,
   }).then((result) => {
     if (
       rowsFor(population) !== rows ||
@@ -233,13 +241,8 @@ function scheduleDomainRank(
       !Array.isArray(result) ||
       !result.every((value) => typeof value === 'number' && Number.isFinite(value))
     ) return;
-    const values = result;
-    const classes = new Map<number, string>();
-    values.forEach((value, index) => {
-      if (!classes.has(value)) classes.set(value, rankClass(index + 1, values.length));
-    });
-    info.byKey.set(info.key, { revision, classes, values });
-    rankVersion.value++;
+    info.byKey.set(info.key, { revision, classes: new Map(), values: [], limits: result });
+    versionFor(population, info.key).value++;
   }).catch(() => {
     domainRankDisabled = true;
     rankVersion.value++;
@@ -257,23 +260,22 @@ export function metricValueColorClass(
 ): string {
   // Reading this ref makes the components that use this helper redraw when a
   // background rank build finishes.
-  rankVersion.value;
   const number = Number(value);
   if (value == null || !Number.isFinite(number)) return '';
   const info = cacheInfo(metric, population, position);
   if (window.api?.host === 'wails') {
+    versionFor(population, info.key).value;
     if (domainRankDisabled || !window.api.domainRankValues) return '';
     if (info.existing?.revision !== metaRevision) {
       scheduleDomainRank(metric, population, position);
       return '';
     }
-    const data = info.existing;
-    const exact = data.classes.get(number);
-    if (exact) return exact;
-    let greater = 0;
-    while (greater < data.values.length && data.values[greater] > number) greater++;
-    return data.values.length ? rankClass(greater + 1, data.values.length) : '';
+    const limits = info.existing.limits;
+    if (!limits?.length) return '';
+    const index = limits.findIndex(limit => number >= limit);
+    return index < 0 ? 'text-slate-400' : bandColors[index];
   }
+  rankVersion.value;
   if (HEAVY_METRICS.has(metric) && info.existing?.revision !== metaRevision) {
     scheduleHeavyRank(metric, population, position);
     return '';

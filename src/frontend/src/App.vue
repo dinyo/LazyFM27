@@ -7,6 +7,7 @@ import { loadFontSize } from './lib/fontSize';
 import ToastHost from './components/analysis/ToastHost.vue';
 import UiButton from './components/ui/UiButton.vue';
 import UiIcon from './components/ui/UiIcon.vue';
+import { pendingOperations } from './lib/activity';
 
 loadFontSize();
 
@@ -272,6 +273,9 @@ onMounted(async () => {
 
 <template>
   <ToastHost>
+    <div v-if="pendingOperations" role="status" aria-live="polite" class="fixed bottom-4 right-4 z-[100] flex items-center gap-2 rounded-lg border border-slate-600 bg-slate-900 px-4 py-3 text-xs text-slate-200 shadow-xl">
+      <UiIcon name="loader-2" class="animate-spin" /> Working…
+    </div>
     <div class="workspace flex h-full min-h-0 flex-col font-sans text-slate-200">
       <header class="workspace-header flex flex-col border-b border-slate-800">
         <div class="flex flex-wrap items-center gap-3 px-5 py-3">
@@ -279,7 +283,6 @@ onMounted(async () => {
             <img src="/lazyfm.png" alt="" class="size-10 rounded-xl" />
             <div class="grid leading-tight">
               <span class="text-base font-bold tracking-tight text-slate-50">{{ installer ? 'BepInEx Installer' : 'LazyFM27' }}</span>
-              <span class="text-[10px] font-semibold uppercase tracking-[0.2em] text-lime-300">{{ route.name === 'holiday' ? 'Game tools' : 'MetaScout' }}</span>
             </div>
           </div>
           <template v-if="wailsHost">

@@ -9,8 +9,8 @@ import (
 // CalculateComparisonRows filters candidates by team group and exact position,
 // sorts them by the selected metric, and applies each table's result limit.
 func (a *App) CalculateComparisonRows(request object) (object, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
+	a.mu.RLock()
+	defer a.mu.RUnlock()
 	if a.domainSnapshot == nil {
 		return nil, errors.New("snapshot is not loaded")
 	}
@@ -20,6 +20,7 @@ func (a *App) CalculateComparisonRows(request object) (object, error) {
 	sources := asObject(request["sources"])
 	sortOptions := asObject(request["sort"])
 	limits := asObject(request["limits"])
+	meta := domainMetaForGender(asObject(a.domainSnapshot["meta"]), request["gender"])
 	result := object{"club": object{}, "shortlist": object{}}
 	allPlayers := asRows(a.domainSnapshot["players"])
 	for _, sourceName := range []string{"club", "shortlist"} {
@@ -29,7 +30,8 @@ func (a *App) CalculateComparisonRows(request object) (object, error) {
 			clubName := stringValue(club)
 			filteredPlayers := make([]object, 0, len(players))
 			for _, player := range players {
-				matchesClub := domainPlayerMatchesClub(player, clubName)
+				matchesClub := domainPlayerMatchesClub(player, clubName, meta) &&
+					domainGenderMatches(player, request["gender"])
 				if sourceName == "club" && matchesClub || sourceName == "shortlist" && !matchesClub {
 					filteredPlayers = append(filteredPlayers, player)
 				}
@@ -38,7 +40,8 @@ func (a *App) CalculateComparisonRows(request object) (object, error) {
 		}
 		candidates := make([]object, 0, len(players))
 		for _, player := range players {
-			if groups[stringValue(asObject(player["_domain"])["teamGroup"])] {
+			if domainGenderMatches(player, request["gender"]) &&
+				(sourceName == "shortlist" || groups[squadTeamGroup(player, meta)]) {
 				candidates = append(candidates, player)
 			}
 		}

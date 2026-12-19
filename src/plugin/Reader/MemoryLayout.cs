@@ -45,11 +45,10 @@ internal sealed class MemoryLayout
     public uint PLAO_TRANSFER_VALUE { get; private set; } = 0x238; // u32 GBP
 
     // --- Person block (pero); base = person ---
-    // Gender is a byte at person+0x19; bit 0x10 set means female. Verified with the
-    // discovery pass on 15-07 (young men vs young women): 0x18 bit 0x08 turned out to
-    // be the youth flag, while 0x19 bit 0x10 is gender only — nine men carried 0x02 and
-    // every woman carried 0x12. Earlier guesses at 0x0A and 0x18 were youth/team-type
-    // flags instead.
+    // Player youth flag: person+0x18 bit 0x08. Gender is a separate byte at
+    // person+0x19; bit 0x10 set means female (verified 15-07).
+    public uint PERO_YOUTH_FLAGS { get; private set; } = 0x18;
+    public byte YOUTH_PLAYER_BIT { get; private set; } = 0x08;
     public uint PERO_GENDER { get; private set; } = 0x19;
     public uint GENDER_FEMALE_BIT { get; private set; } = 0x10;
     public uint PERO_FIRST_NAME { get; private set; } = 0x50;  // nested string
@@ -123,7 +122,7 @@ internal sealed class MemoryLayout
     public uint FINANCE_WAGE_USED { get; private set; } = 0x808;     // i32 raw GBP/week, current total
     public uint FINANCE_WAGE_BUDGET { get; private set; } = 0x814;   // i32 raw GBP/week
     public uint FINANCE_CORPORATE_FACILITIES { get; private set; } = 0x8AD; // u8, 1..20 on FM27.1
-    public uint TEAM_TYPE { get; private set; } = 0x28;        // byte: 0 = first team, ~3 = reserves, >=10 = youth
+    public uint TEAM_TYPE { get; private set; } = 0x28;        // byte: squad/team type enum
     public uint TEAM_CLUB { get; private set; } = 0x30;        // pointer to club (teao.Tclu)
     public uint TEAM_PLAYERS_BEGIN { get; private set; } = 0x38;
     public uint TEAM_PLAYERS_END { get; private set; } = 0x40;

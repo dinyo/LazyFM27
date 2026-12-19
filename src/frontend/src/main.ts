@@ -8,7 +8,5 @@ import { router } from './router';
 initPresets();
 createApp(App).use(router).mount('#app');
 
-// The complete local Tabler collection is large. Load it after the shell has
-// mounted so the first paint is not blocked by icon metadata that is not needed
-// to parse the dump or render the initial layout.
+// Load the small local icon subset after mounting so it does not delay first paint.
 void import('./lib/icons');

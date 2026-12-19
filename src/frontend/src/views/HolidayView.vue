@@ -70,7 +70,7 @@ onDeactivated(() => clearInterval(timer));
           placeholder="Select the folder containing fm.exe"
           readonly
         />
-        <UiButton :disabled="busy || !holiday" @click="act(holiday.browse)">Browse…</UiButton>
+        <UiButton :loading="busy" :disabled="!holiday" @click="act(holiday.browse)">Browse…</UiButton>
       </div>
     </section>
 
@@ -96,12 +96,12 @@ onDeactivated(() => clearInterval(timer));
       <div v-if="!wails" class="flex flex-wrap gap-2">
         <UiButton
           variant="primary"
-          :disabled="busy || !dashboard?.folder || dashboard.running"
+          :loading="busy" :disabled="!dashboard?.folder || dashboard.running"
           @click="act(holiday.installLoader)"
         >{{ dashboard?.loaderInstalled ? 'Configure BepInEx' : 'Install BepInEx' }}</UiButton>
         <UiButton
           v-if="!dashboard?.installer"
-          :disabled="busy || !dashboard?.folder || !dashboard.loaderInstalled || !dashboard.payloadAvailable"
+          :loading="busy" :disabled="!dashboard?.folder || !dashboard.loaderInstalled || !dashboard.payloadAvailable"
           @click="act(holiday.installPlugin)"
         >{{ dashboard?.updateAvailable ? 'Update version.dll' : 'Install version.dll' }}</UiButton>
       </div>

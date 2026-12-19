@@ -5,7 +5,7 @@ import { trialLabel } from './interest';
 
 export const trialColumn: Column = {
   key: 'interest',
-  label: 'Interest (est.)',
+  label: 'Interest',
   width: 180,
   format: (_, row) => {
     const result = state.interestTrials.get(row.id);

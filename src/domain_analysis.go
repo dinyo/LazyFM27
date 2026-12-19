@@ -9,17 +9,26 @@ import (
 // CalculateSquadAnalysis returns exact-position membership and aggregate
 // metrics; the frontend only resolves IDs and formats the resulting values.
 func (a *App) CalculateSquadAnalysis(request object) (object, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
+	a.mu.RLock()
+	defer a.mu.RUnlock()
 	if a.domainSnapshot == nil {
 		return nil, errors.New("snapshot is not loaded")
 	}
 	players := selectDomainPlayers(asRows(a.domainSnapshot["players"]), asSlice(request["ids"]))
+	meta := domainMetaForGender(asObject(a.domainSnapshot["meta"]), request["gender"])
 	if club, hasClub := request["club"]; hasClub {
 		clubName := stringValue(club)
 		filteredPlayers := make([]object, 0, len(players))
 		for _, player := range players {
-			if domainPlayerMatchesClub(player, clubName) {
+			if domainPlayerMatchesClub(player, clubName, meta) && domainGenderMatches(player, request["gender"]) {
+				filteredPlayers = append(filteredPlayers, player)
+			}
+		}
+		players = filteredPlayers
+	} else if request["gender"] != nil {
+		filteredPlayers := make([]object, 0, len(players))
+		for _, player := range players {
+			if domainGenderMatches(player, request["gender"]) {
 				filteredPlayers = append(filteredPlayers, player)
 			}
 		}
@@ -63,7 +72,7 @@ func (a *App) CalculateSquadAnalysis(request object) (object, error) {
 		}
 	}
 	for _, player := range players {
-		group := stringValue(asObject(player["_domain"])["teamGroup"])
+		group := squadTeamGroup(player, meta)
 		if !groups[group] {
 			continue
 		}

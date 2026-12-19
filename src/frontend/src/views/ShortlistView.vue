@@ -2,11 +2,12 @@
 import UiButton from '../components/ui/UiButton.vue';
 import UiInput from '../components/ui/UiInput.vue';
 import UiIcon from '../components/ui/UiIcon.vue';
-import { computed, onMounted, onUnmounted, ref } from 'vue';
-import { state, applyFilters, loadGameShortlist, saveShortlist } from '../stores/state';
+import { computed, onUnmounted, ref } from 'vue';
+import { state, loadGameShortlist, saveShortlist } from '../stores/state';
 import DataTable from '../components/DataTable.vue';
 import type { Column } from '../components/DataTable.vue';
 import FilterSidebar from '../components/FilterSidebar.vue';
+import PlayerPreview from '../components/PlayerPreview.vue';
 import { trialColumn } from '../lib/interestTrial';
 import { minimumBidEstimate, minimumBidEstimateTitle } from '../lib/transferEstimate';
 import EmptyState from '../components/EmptyState.vue';
@@ -26,11 +27,6 @@ import {
   caGrowth,
   valueBefore,
 } from '../lib/models';
-
-onMounted(() => {
-  state.mode = 'shortlist';
-  applyFilters();
-});
 
 const columns: Column[] = [
   { key: 'sl', label: 'Shortlist', width: 34, star: true },
@@ -74,19 +70,21 @@ const columns: Column[] = [
     },
   },
   { key: 'valueBefore', label: 'Value before', width: 115, align: 'right', format: (_v, row) => fmtMoney(valueBefore(row)) },
+  { key: 'expires', label: 'Expires', width: 110, format: (_v, row) => fmtDate(row.expires) },
+  { key: 'wage', label: 'Wage', width: 100, align: 'right', format: (_v, row) => fmtWage(row.wage) },
   { key: 'value', label: 'Value', width: 155, align: 'right', format: (_v, row) => fmtMoney(row.value) },
+  { key: 'minimumFeeReleaseClause', label: 'Minimum fee release clause', width: 190, align: 'right', format: (_v, row) => fmtMoney(row.minimumFeeReleaseClause) },
+  { key: 'fee', label: 'Asking price', width: 175, align: 'right', format: (_v, row) => fmtMoney(row.fee) },
   {
     key: 'minimumBidEstimate',
-    label: 'Min bid (est.)',
+    label: 'Min bid',
     width: 140,
     align: 'right',
     format: (_v, row) => fmtMoney(minimumBidEstimate(row)?.amount),
     sortValue: row => minimumBidEstimate(row)?.amount ?? null,
     title: minimumBidEstimateTitle,
   },
-  { key: 'minimumFeeReleaseClause', label: 'Minimum fee release clause', width: 190, align: 'right', format: (_v, row) => fmtMoney(row.minimumFeeReleaseClause) },
-  { key: 'fee', label: 'Asking price', width: 175, align: 'right', format: (_v, row) => fmtMoney(row.fee) },
-  { key: 'wage', label: 'Wage', width: 100, align: 'right', format: (_v, row) => fmtWage(row.wage) },
+  trialColumn,
   {
     key: 'playingTimeHappiness',
     label: 'Playing time',
@@ -96,8 +94,6 @@ const columns: Column[] = [
         ? '–'
         : String(row.playingTimeHappinessStatus || row.playingTimeHappiness),
   },
-  { key: 'expires', label: 'Expires', width: 110, format: (_v, row) => fmtDate(row.expires) },
-  trialColumn,
   { key: 'status', label: 'Status', width: 110, format: (_v, row) => statusFlags(row).join(', ') || '–' },
   { key: 'clubRep', label: 'Club Rep', width: 85, align: 'right', defHidden: true },
   { key: 'worldRep', label: 'World Rep', width: 85, align: 'right', defHidden: true },
@@ -105,12 +101,12 @@ const columns: Column[] = [
   { key: 'foot', label: 'Foot', width: 75, defHidden: true, format: (_v, row) => footLabel(row) },
 ];
 
-const rows = computed(() => (state.filtered as any[]) ?? []);
+const rows = computed<any[]>((previous) => state.mode === 'shortlist' ? state.filtered : previous ?? []);
 const selectedIds = ref<Set<number>>(new Set());
-const showFilters = ref(true);
-const shortlistName = ref('FM27 MetaScout');
+const shortlistName = ref('LazyFM27');
 const notice = ref('');
 const loadingGameShortlist = ref(false);
+const fileAction = ref<'import' | 'export' | null>(null);
 const wailsHost = window.api?.host === 'wails';
 let noticeTimer = 0;
 
@@ -125,18 +121,24 @@ function exportIds(): number[] {
 }
 
 async function exportFmf(ids?: number[]) {
+  if (fileAction.value) return;
   const targets = ids ?? exportIds();
   if (!targets.length) return flash('No players to export.');
-  const name = shortlistName.value.trim() || 'FM27 MetaScout';
+  const name = shortlistName.value.trim() || 'LazyFM27';
+  fileAction.value = 'export';
   try {
       await window.api.exportFmf(name, targets);
     flash(`Exported ${targets.length} player(s) to ${name}.fmf.`);
   } catch (error) {
     flash(`Export failed: ${String(error)}`);
+  } finally {
+    fileAction.value = null;
   }
 }
 
 async function importFmf() {
+  if (fileAction.value) return;
+  fileAction.value = 'import';
   try {
     const result = await window.api.importFmf();
     if (!result) return;
@@ -145,6 +147,8 @@ async function importFmf() {
     flash(`Imported ${result.ids.length} player(s) from ${result.name}.`);
   } catch (error) {
     flash(`Import failed: ${String(error)}`);
+  } finally {
+    fileAction.value = null;
   }
 }
 
@@ -167,6 +171,7 @@ function removeSelected() {
   selectedIds.value.forEach((id) => state.shortlist.delete(id));
   saveShortlist();
   selectedIds.value = new Set();
+  state.selected = null;
   flash('Removed selected players from the shortlist.');
 }
 
@@ -174,6 +179,7 @@ function clearAll(): void {
   if (!state.shortlist.size) return;
   if (!window.confirm(`Remove all ${state.shortlist.size} players from the shortlist?`)) return;
   state.shortlist.clear();
+  state.selected = null;
   selectedIds.value = new Set();
   saveShortlist();
   flash('Shortlist cleared.');
@@ -186,38 +192,37 @@ onUnmounted(() => window.clearTimeout(noticeTimer));
   <section class="flex h-full min-h-0 flex-col gap-2">
     <div class="flex flex-wrap items-center gap-2 rounded-md border border-slate-700 bg-slate-900 p-2 text-xs">
       <UiInput v-model="shortlistName" class="w-40" aria-label="Shortlist name" placeholder="Shortlist name" />
-      <UiButton class="hover:bg-white/5" :disabled="!selectedIds.size" @click="exportFmf()">Export selected</UiButton>
-      <UiButton class="hover:bg-white/5" :disabled="!state.shortlist.size" @click="exportFmf([...state.shortlist])">Export all</UiButton>
-      <UiButton class="hover:bg-white/5" @click="importFmf">Import .fmf</UiButton>
-      <UiButton v-if="wailsHost" class="hover:bg-white/5" :disabled="loadingGameShortlist" @click="loadFromGame">
+      <UiButton class="hover:bg-white/5" :loading="fileAction === 'export'" :disabled="!selectedIds.size || !!fileAction || loadingGameShortlist" @click="exportFmf()">Export selected</UiButton>
+      <UiButton class="hover:bg-white/5" :loading="fileAction === 'export'" :disabled="!state.shortlist.size || !!fileAction || loadingGameShortlist" @click="exportFmf([...state.shortlist])">Export all</UiButton>
+      <UiButton class="hover:bg-white/5" :loading="fileAction === 'import'" :disabled="!!fileAction || loadingGameShortlist" @click="importFmf">Import .fmf</UiButton>
+      <UiButton v-if="wailsHost" class="hover:bg-white/5" :loading="loadingGameShortlist" :disabled="!!fileAction" @click="loadFromGame">
         {{ loadingGameShortlist ? 'Loading game shortlist…' : 'Load from game' }}
       </UiButton>
       <UiButton class="border-rose-400/50 text-rose-300 hover:bg-rose-400/10" :disabled="!selectedIds.size" @click="removeSelected">Remove selected</UiButton>
       <UiButton class="border-rose-400/50 text-rose-300 hover:bg-rose-400/10" :disabled="!state.shortlist.size" @click="clearAll">Clear all</UiButton>
-      <UiButton class="hover:bg-white/5" :disabled="!selectedIds.size" @click="selectedIds = new Set()">Clear selection</UiButton>
+      <UiButton class="hover:bg-white/5" :disabled="!selectedIds.size" @click="selectedIds = new Set(); state.selected = null">Clear selection</UiButton>
       <span v-if="notice" class="ml-auto text-emerald-300">{{ notice }}</span>
       <span v-else class="ml-auto text-slate-400">{{ state.shortlist.size }} shortlisted</span>
     </div>
     <div class="flex min-h-0 flex-1 gap-3">
-      <div class="flex shrink-0 flex-col gap-2" :class="showFilters ? 'w-64' : 'w-auto'">
-        <UiButton class="justify-between gap-3" :class="showFilters ? 'w-full' : ''" @click="showFilters = !showFilters">
-          <span>{{ showFilters ? 'Hide filters' : 'Show filters' }}</span>
-          <UiIcon :name="showFilters ? 'chevron-left' : 'chevron-right'" />
-        </UiButton>
-        <FilterSidebar v-show="showFilters" mode="shortlist" :selected-ids="selectedIds" class="min-h-0 flex-1" />
+      <div class="flex w-64 shrink-0 flex-col gap-2">
+        <FilterSidebar mode="shortlist" :selected-ids="wailsHost ? undefined : selectedIds" class="min-h-0 flex-1" />
       </div>
-      <div class="flex min-h-0 min-w-0 flex-1 flex-col gap-2">
-        <EmptyState v-if="!rows.length" message="No shortlisted players match these filters." />
-        <DataTable
-          v-else
-          :columns="columns"
-          :rows="rows"
-          storage-key="shortlist"
-          population="players"
-          selectable
-          :selected-ids="selectedIds"
-          @update:selected-ids="selectedIds = $event"
-        />
+      <div class="flex min-h-0 min-w-0 flex-1 gap-3">
+        <div class="flex min-h-0 min-w-0 flex-1 flex-col gap-2">
+          <EmptyState v-if="!rows.length" message="No shortlisted players match these filters." />
+          <DataTable
+            v-else
+            :columns="columns"
+            :rows="rows"
+            storage-key="shortlist"
+            population="players"
+            selectable
+            :selected-ids="selectedIds"
+            @update:selected-ids="selectedIds = $event"
+          />
+        </div>
+        <PlayerPreview v-if="state.mode === 'shortlist' && state.selected" :player="state.selected" @close="state.selected = null" />
       </div>
     </div>
   </section>

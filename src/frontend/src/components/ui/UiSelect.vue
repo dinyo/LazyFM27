@@ -35,8 +35,14 @@ const items = computed(() => Object.fromEntries(props.options.map((option) => [o
       <Select.Icon class="inline-flex text-slate-500"><UiIcon name="chevron-down" /></Select.Icon>
     </Select.Trigger>
     <Select.Portal>
-      <Select.Positioner :side-offset="4">
-        <Select.Popup class="z-50 max-h-80 overflow-auto rounded-lg border border-slate-700 bg-slate-900 p-1 shadow-xl">
+      <Select.Positioner
+        side="bottom"
+        align="start"
+        :side-offset="4"
+        :collision-padding="10"
+        class="z-[200]"
+      >
+        <Select.Popup class="z-[200] max-h-[70vh] overflow-y-auto overscroll-contain rounded-lg border border-slate-700 bg-slate-900 p-1 shadow-xl">
           <Select.List>
             <Select.Item
               v-for="option in options"

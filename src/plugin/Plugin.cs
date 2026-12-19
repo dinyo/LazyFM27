@@ -16,6 +16,8 @@ public sealed class Plugin : BasePlugin
     private static Plugin current;
     internal static volatile bool Active;
     internal static void ReportScoutError(string kind) => current.Log.LogWarning($"Scout: {kind}");
+    internal static void ReportNavigation(uint id, int index) =>
+        current.Log.LogInfo($"Player profile requested: UID={id}, person index={index}");
 
     public override void Load()
     {
@@ -26,6 +28,7 @@ public sealed class Plugin : BasePlugin
             return;
         }
         current = this;
+        AddComponent<PlayerScreen>();
         Scout.Start();
         var harmony = new Harmony("lazyfm27");
         try

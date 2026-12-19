@@ -1,6 +1,6 @@
 // Player and staff models. Logic and constants are ported from the FM27 feature
 // scripts; only the presentation/DOM parts were left behind.
-import { state } from '../stores/state';
+import { rowsById, state } from '../stores/state';
 import { fmtMoney } from './format';
 
 // ---------- labels ----------
@@ -471,16 +471,19 @@ export function getAge(p: any): number | null | undefined {
   return p?.age;
 }
 
-const RESERVE_TEAM_TYPES = new Set([1, 2, 3, 4, 5, 6, 7, 8, 9, 30]);
+// FM team types are the fallback; the reader's explicit youth flag takes priority.
+const RESERVE_TEAM_TYPES = new Set([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 30]);
 export function teamGroup(p: any): string | null {
-  if (p && typeof p === 'object' && p._domain) return p._domain.teamGroup;
+  if (p && typeof p === 'object' && p.isYouth === true) return 'youth';
+  const domainGroup = p && typeof p === 'object' ? p._domain?.teamGroup : null;
+  if (domainGroup === 'first' || domainGroup === 'res' || domainGroup === 'youth') return domainGroup;
   const raw = typeof p === 'object' && p !== null ? p.teamType : p;
   if (raw == null || raw === '') return null;
   const tt = Number(raw);
   if (!Number.isFinite(tt)) return null;
   if (tt === 0) return 'first';
   if (RESERVE_TEAM_TYPES.has(tt)) return 'res';
-  if (tt >= 10) return 'youth';
+  if (tt === 11 || tt >= 13) return 'youth';
   return null;
 }
 
@@ -1180,7 +1183,7 @@ const _OUTFIELD_W: Record<string, number> = {
   FreeKicks: 0.5,
 };
 export const BUILTIN_PRESET: Record<string, any> = {
-  name: 'FM27 MetaScout Direct',
+  name: 'LazyFM27 Direct',
   baseline: 8,
   proficiency_baseline: 20,
   group_scale: { GK: 1, DC: 10, FB: 10, DM: 10, MC: 10, WM: 10, AM: 10, ST: 10 },
@@ -1261,7 +1264,7 @@ let META_PRESET: Preset | null = null;
 export let metaRevision = 0;
 
 function getPreset(): Preset {
-  if (!META_PRESET) applyMetaPreset(BUILTIN_PRESET);
+  if (!META_PRESET) applyMetaPreset(metaV2);
   return META_PRESET as Preset;
 }
 
@@ -1817,6 +1820,12 @@ export const footLabel = (p: any): string => {
 };
 
 /** Club column: club name, national team, unknown club, or free agent. */
+export function isOnLoan(p: any): boolean {
+  const club = String(p?.club ?? '').trim().toLocaleLowerCase();
+  const ownerClub = String(p?.ownerClub ?? '').trim().toLocaleLowerCase();
+  return Boolean(club && ownerClub && club !== ownerClub);
+}
+
 export function clubLabel(p: any): string {
   if (p?._domain) return p._domain.clubLabel || 'Free agent';
   if (p?.club) return p.club;
@@ -1840,11 +1849,14 @@ export function statusFlags(p: any): string[] {
 /** Apply calculation results returned by the Go domain engine to loaded rows. */
 export function applyDomainResults(results: Record<string, Record<string, any>>): void {
   if (!results || typeof results !== 'object') return;
-  for (const row of [...(state.allPlayers || []), ...(state.staff || [])]) {
-    const patch = results[String(row.id)];
-    if (!patch) continue;
-    row._domain ||= {};
-    Object.assign(row._domain, patch);
+  const players = rowsById(state.allPlayers);
+  const staff = rowsById(state.staff);
+  for (const [id, patch] of Object.entries(results)) {
+    for (const row of [players.get(id), staff.get(id)]) {
+      if (!row) continue;
+      row._domain ||= {};
+      Object.assign(row._domain, patch);
+    }
   }
   const selectedPatch = results[String(state.selected?.id)];
   if (selectedPatch && state.selected) {
@@ -1857,3 +1869,5 @@ export function applyDomainResults(results: Record<string, Record<string, any>>)
 
 // fmtMoney is re-exported so views can import one model module for cell values.
 export { fmtMoney };
+import metaV2 from '../presets/meta_v2';
+

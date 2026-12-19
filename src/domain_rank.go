@@ -5,11 +5,11 @@ import (
 	"sort"
 )
 
-// DomainRankValues returns the complete ranked population for one metric.
-// Frontend code only maps a rank percentile to its display color.
+// A color band needs only its lowest qualifying score. Keep the full list
+// available for callers that don't request percentile boundaries.
 func (a *App) DomainRankValues(request object) ([]float64, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
+	a.mu.RLock()
+	defer a.mu.RUnlock()
 	if a.domainSnapshot == nil {
 		return nil, errors.New("snapshot is not loaded")
 	}
@@ -38,5 +38,19 @@ func (a *App) DomainRankValues(request object) ([]float64, error) {
 		}
 	}
 	sort.Sort(sort.Reverse(sort.Float64Slice(values)))
+	if bands := asSlice(request["bands"]); len(bands) > 0 && len(values) > 0 {
+		limits := make([]float64, len(bands))
+		for i, raw := range bands {
+			band, ok := domainNumber(raw)
+			if !ok || band <= 0 || band > 100 {
+				return nil, errors.New("invalid percentile")
+			}
+			end := sort.Search(len(values), func(j int) bool {
+				return float64(j)/float64(len(values))*100 >= band
+			})
+			limits[i] = values[end-1]
+		}
+		return limits, nil
+	}
 	return values, nil
 }

@@ -9,8 +9,8 @@ import (
 
 // FilterDomainClubs applies the Club view's text and numeric range filters.
 func (a *App) FilterDomainClubs(request object) ([]any, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
+	a.mu.RLock()
+	defer a.mu.RUnlock()
 	if a.domainSnapshot == nil {
 		return nil, errors.New("snapshot is not loaded")
 	}
@@ -24,7 +24,7 @@ func (a *App) FilterDomainClubs(request object) ([]any, error) {
 		if name != "" && !strings.Contains(strings.ToLower(stringValue(club["name"])), name) {
 			continue
 		}
-		if nation != "" && !strings.Contains(strings.ToLower(stringValue(club["nation"])), nation) {
+		if nation != "" && !strings.Contains(strings.ToLower(clubNationValue(club)), nation) {
 			continue
 		}
 		clubDivision := firstString(club["div"], club["league"])
@@ -97,15 +97,15 @@ func (a *App) FilterDomainClubs(request object) ([]any, error) {
 
 // DomainClubFacets returns the club filter options derived from the loaded dump.
 func (a *App) DomainClubFacets() (object, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
+	a.mu.RLock()
+	defer a.mu.RUnlock()
 	if a.domainSnapshot == nil {
 		return nil, errors.New("snapshot is not loaded")
 	}
 	nations := map[string]bool{}
 	divisions := map[string]bool{}
 	for _, club := range asRows(a.domainSnapshot["clubs"]) {
-		if nation := stringValue(club["nation"]); nation != "" {
+		if nation := clubNationValue(club); nation != "" {
 			nations[nation] = true
 		}
 		if division := firstString(club["div"], club["league"]); division != "" {
@@ -233,7 +233,7 @@ func clubColumnValue(club object, key string) any {
 	case "name":
 		return club["name"]
 	case "nation":
-		return club["nation"]
+		return clubNationValue(club)
 	case "division":
 		return firstClubValue(club["div"], club["league"])
 	case "reputation":
@@ -275,6 +275,38 @@ func clubColumnValue(club object, key string) any {
 		return firstClubValue(club["corporateFacilities"], club["corporateFacility"], club["corporate_facilities"])
 	}
 	return nil
+}
+
+var knownClubNations = map[string]string{
+	"argentina": "Argentina", "australia": "Australia", "austria": "Austria",
+	"belgium": "Belgium", "brazil": "Brazil", "canada": "Canada", "chile": "Chile",
+	"china": "China", "colombia": "Colombia", "croatia": "Croatia", "cyprus": "Cyprus",
+	"czechia": "Czechia", "denmark": "Denmark", "england": "England", "finland": "Finland",
+	"france": "France", "germany": "Germany", "greece": "Greece", "hungary": "Hungary",
+	"iceland": "Iceland", "india": "India", "indonesia": "Indonesia", "ireland": "Ireland",
+	"israel": "Israel", "italy": "Italy", "japan": "Japan", "mexico": "Mexico",
+	"netherlands": "Netherlands", "northern ireland": "Northern Ireland", "norway": "Norway",
+	"poland": "Poland", "portugal": "Portugal", "romania": "Romania", "saudi arabia": "Saudi Arabia",
+	"scotland": "Scotland", "serbia": "Serbia", "south africa": "South Africa",
+	"south korea": "South Korea", "spain": "Spain", "sweden": "Sweden", "switzerland": "Switzerland",
+	"turkey": "Turkey", "ukraine": "Ukraine", "united arab emirates": "United Arab Emirates",
+	"united states": "United States", "uruguay": "Uruguay", "wales": "Wales",
+}
+
+func clubNationValue(club object) string {
+	if nation := strings.TrimSpace(stringValue(club["nation"])); nation != "" {
+		return nation
+	}
+	division := firstString(club["div"], club["league"])
+	parts := strings.FieldsFunc(strings.ToLower(division), func(r rune) bool {
+		return strings.ContainsRune(":;,|/()[]–—-", r)
+	})
+	for _, part := range parts {
+		if nation := knownClubNations[strings.TrimSpace(part)]; nation != "" {
+			return nation
+		}
+	}
+	return ""
 }
 
 func enrichDomainClubs(dump object) {

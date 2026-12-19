@@ -34,9 +34,9 @@ onUnmounted(unsubscribe);
   <Toast.Provider :toast-manager="toastManager" :timeout="3200" :limit="3">
     <slot />
     <Toast.Portal>
-      <Toast.Viewport class="pointer-events-none fixed bottom-4 right-4 z-50 flex w-80 flex-col gap-2">
+      <Toast.Viewport class="pointer-events-none fixed left-1/2 top-4 z-[1000] flex w-[min(24rem,calc(100vw-2rem))] -translate-x-1/2 flex-col items-center gap-2">
         <Toast.Root v-for="item in items" :key="item.id" :toast="item"
-                    class="pointer-events-auto rounded-lg border border-slate-700 bg-slate-900 px-4 py-3 text-sm text-slate-100 shadow-lg">
+                    class="pointer-events-auto w-full rounded-lg border border-sky-500/50 bg-sky-950/95 px-4 py-3 text-sm text-sky-100 shadow-xl">
           <Toast.Title class="font-medium">{{ item.title }}</Toast.Title>
         </Toast.Root>
       </Toast.Viewport>

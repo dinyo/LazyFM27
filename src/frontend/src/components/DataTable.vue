@@ -20,14 +20,16 @@ export interface Column {
 </script>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue';
 import type { CSSProperties } from 'vue';
 import { applyFilters, saveShortlist, state } from '../stores/state';
+import ClubName from './ClubName.vue';
 import { getAge, metaPaScore, metaScore, natsLabel } from '../lib/models';
-import { metricColorClass, type RankPopulation, type RankedMetric } from '../lib/rankings';
+import { metricColorClass, tableRankVersion, type RankPopulation, type RankedMetric } from '../lib/rankings';
 import UiButton from './ui/UiButton.vue';
 import UiCheckbox from './ui/UiCheckbox.vue';
 import UiIcon from './ui/UiIcon.vue';
+import { notify } from './analysis/ToastHost.vue';
 
 interface Props {
   columns: Column[];
@@ -50,17 +52,17 @@ const props = withDefaults(defineProps<Props>(), {
   population: 'players',
   externalOrder: false,
 });
+const supportsPlayerActions = computed(() =>
+  props.population === 'players' && ['players', 'shortlist', 'myplayer'].includes(props.storageKey),
+);
 
 const emit = defineEmits<{
   (e: 'row-click', row: any): void;
   (e: 'update:selectedIds', ids: Set<number>): void;
   (e: 'sort-change', key: string, direction: 1 | -1): void;
 }>();
-const usesGoListOrder = computed(() => {
-  state.dataReady;
-  return window.api?.host === 'wails' && props.storageKey !== 'clubs';
-});
-const externalOrderActive = computed(() => props.externalOrder || usesGoListOrder.value);
+const usesStoreOrder = computed(() => window.api?.host === 'wails' && props.storageKey !== 'clubs');
+const externalOrderActive = computed(() => props.externalOrder || usesStoreOrder.value);
 
 const STAR_W = 34;
 const ROW_H = 30;
@@ -286,9 +288,9 @@ const sortDir = ref<1 | -1>(1);
 const collator = new Intl.Collator('en', { numeric: true });
 
 watch(
-  () => [usesGoListOrder.value, state.sortKey, state.sortDir] as const,
-  ([usesGoOrder]) => {
-    if (!usesGoOrder) return;
+  () => [usesStoreOrder.value, state.sortKey, state.sortDir] as const,
+  ([usesStore]) => {
+    if (!usesStore) return;
     sortKey.value = state.sortKey;
     sortDir.value = state.sortDir === 1 ? 1 : -1;
   },
@@ -369,7 +371,7 @@ function toggleSort(col: Column): void {
     sortKey.value = col.key;
     sortDir.value = isNumericCol(col) ? -1 : 1;
   }
-  if (usesGoListOrder.value) {
+  if (usesStoreOrder.value) {
     state.sortKey = sortKey.value;
     state.sortDir = sortDir.value;
     applyFilters();
@@ -558,6 +560,12 @@ function onDocPointer(e: MouseEvent): void {
 
 function onDocKey(e: KeyboardEvent): void {
   if (e.key === 'Escape') closeMenu();
+  if (props.selectable && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a' &&
+      scroller.value?.contains(document.activeElement) &&
+      !(e.target as HTMLElement)?.closest('input,textarea,select,[contenteditable="true"]')) {
+    e.preventDefault();
+    emit('update:selectedIds', new Set(sortedRows.value.map((row, index) => rowId(row, index))));
+  }
 }
 
 // --- scroll windowing (one small slice, no virtualization library) ---------
@@ -571,11 +579,27 @@ const end = computed(() =>
   Math.min(sortedRows.value.length, start.value + Math.ceil(viewportH.value / ROW_H) + OVERSCAN * 2),
 );
 const slice = computed(() => sortedRows.value.slice(start.value, end.value));
+const active = ref(true);
+onActivated(() => { active.value = true; });
+onDeactivated(() => { active.value = false; });
+const selectedId = computed(() => active.value ? state.selected?.[props.idKey] : undefined);
+const rowDisplay = computed(() => [
+  props.rows, visibleColumns.value, colWidths.value, props.population, starColumn.value,
+  state.cur, state.wagePer, state.hist, state.hideCapa, state.hideMeta,
+  state.metaViewPos, state.interestKind, tableRankVersion(props.population),
+]);
 const padTop = computed(() => start.value * ROW_H);
 const padBottom = computed(() => Math.max(0, sortedRows.value.length - end.value) * ROW_H);
 
-function onScroll(e: Event): void {
-  scrollTop.value = (e.target as HTMLElement).scrollTop;
+let scrollFrame = 0;
+function onScroll(): void {
+  if (scrollFrame) return;
+  scrollFrame = requestAnimationFrame(() => {
+    scrollFrame = 0;
+    const top = scroller.value?.scrollTop ?? 0;
+    // Retain the window while the viewport stays within its overscan.
+    if (Math.abs(top - scrollTop.value) >= ROW_H * (OVERSCAN / 2)) scrollTop.value = top;
+  });
 }
 
 watch(
@@ -602,6 +626,7 @@ onMounted(() => {
   window.addEventListener('blur', clearTextSelectionSuppression);
 });
 onBeforeUnmount(() => {
+  cancelAnimationFrame(scrollFrame);
   resizeObserver?.disconnect();
   resizeObserver = null;
   cleanupResize?.();
@@ -620,6 +645,12 @@ function rowId(row: any, index: number): number {
 }
 
 function onRowClick(e: MouseEvent, row: any, index: number): void {
+  if (document.activeElement !== scroller.value) scroller.value?.focus({ preventScroll: true });
+  if (!e.ctrlKey && !e.metaKey && !e.shiftKey && selectedId.value === rowId(row, index) &&
+      (!props.selectable || (props.selectedIds.size === 1 && props.selectedIds.has(rowId(row, index))))) {
+    emit('row-click', row);
+    return;
+  }
   if (props.selectable) {
     const id = rowId(row, index);
     if (e.shiftKey && anchorIndex.value != null) {
@@ -685,6 +716,28 @@ function cellText(col: Column, row: any): string {
   }
 }
 
+async function copyPlayerName(row: any): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(String(row?.name ?? ''));
+    notify('Player name copied', 'success');
+  } catch {
+    notify('Could not copy player name', 'error');
+  }
+}
+
+async function goToPlayerScreen(row: any): Promise<void> {
+  if (!window.api?.goToPlayerScreen) {
+    notify('Open this action in the desktop app with Football Manager running', 'error');
+    return;
+  }
+  try {
+    await window.api.goToPlayerScreen(Number(row?.id));
+    notify(`Requested FM profile for ${row.name}`, 'success');
+  } catch (error) {
+    notify(error instanceof Error ? error.message : String(error), 'error');
+  }
+}
+
 function metricClass(col: Column, row: any): string {
   if (col.key !== 'ca' && col.key !== 'pa' && col.key !== 'meta' && col.key !== 'metapa') return '';
   return metricColorClass(col.key as RankedMetric, row, props.population);
@@ -698,14 +751,18 @@ const menuStyle = computed<CSSProperties>(() => ({
 </script>
 
 <template>
-  <div class="flex min-h-0 flex-1 flex-col">
+  <div class="flex min-h-0 flex-1 flex-col" :aria-busy="state.filtersLoading">
+    <div v-if="state.filtersLoading" role="status" class="flex items-center gap-2 py-1 text-xs text-slate-400">
+      <UiIcon name="loader-2" class="animate-spin" /> Updating rows…
+    </div>
     <div
       ref="scroller"
+      tabindex="0"
       class="min-h-0 flex-1 overflow-auto rounded-md border border-slate-700 bg-slate-900"
       @scroll.passive="onScroll"
     >
       <table
-        class="select-text border-collapse text-xs"
+        class="table-fixed select-text border-collapse text-xs"
         :class="{ 'select-none': suppressTextSelection }"
         :style="{ width: totalWidth + 'px' }"
       >
@@ -771,10 +828,11 @@ const menuStyle = computed<CSSProperties>(() => ({
           <tr
             v-for="(row, i) in slice"
             :key="rowId(row, start + i)"
-            class="cursor-pointer select-text hover:bg-white/5"
+            v-memo="[row, start + i, rowDisplay, selectedIds.has(rowId(row, start + i)), selectedId === rowId(row, start + i), isShortlisted(row, start + i), state.interestTrials.get(row.id)]"
+             class="group cursor-pointer select-text hover:bg-white/5"
             :class="[
               selectedIds.has(rowId(row, start + i)) ? 'bg-emerald-400/15' : '',
-              row === state.selected ? 'is-selected bg-emerald-400/10' : '',
+              selectedId === rowId(row, start + i) ? 'is-selected bg-emerald-400/10' : '',
             ]"
             :style="{ height: ROW_H + 'px' }"
             @mousedown="preventSelectionOnModifiedClick"
@@ -782,7 +840,8 @@ const menuStyle = computed<CSSProperties>(() => ({
           >
             <td
               v-if="starColumn"
-              class="sticky left-0 cursor-pointer bg-slate-900 px-0 text-center"
+              class="sticky left-0 cursor-pointer px-0 text-center"
+              :class="selectedIds.has(rowId(row, start + i)) || selectedId === rowId(row, start + i) ? 'bg-emerald-950' : 'bg-slate-900 group-hover:bg-slate-800'"
               :style="{ left: starLeft + 'px', zIndex: 11, width: STAR_W + 'px' }"
               @click.stop="toggleShortlist(row, start + i)"
             >
@@ -801,14 +860,27 @@ const menuStyle = computed<CSSProperties>(() => ({
               :key="col.key"
                 class="overflow-hidden text-ellipsis whitespace-nowrap px-2"
                 :class="[
-                  col.sticky ? 'sticky border-r border-slate-700 bg-slate-900' : '',
+                  col.sticky ? 'sticky border-r border-slate-700' : '',
+                  col.sticky ? (selectedIds.has(rowId(row, start + i)) || selectedId === rowId(row, start + i) ? 'bg-emerald-950' : 'bg-slate-900 group-hover:bg-slate-800') : '',
                   col.align === 'right' ? 'text-right tabular-nums' : '',
                   metricClass(col, row),
                 ]"
               :style="cellStyle(col)"
               :title="col.title?.(row)"
             >
-              {{ cellText(col, row) }}
+              <ClubName v-if="col.key === 'club'" :player="row" />
+              <div v-else-if="col.key === 'name' && supportsPlayerActions" class="flex min-w-0 items-center justify-between gap-1">
+                <span class="min-w-0 flex-1 truncate">{{ cellText(col, row) }}</span>
+                <span class="flex shrink-0 items-center opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+                  <button type="button" class="rounded p-1 text-slate-500 hover:bg-slate-700 hover:text-slate-100" :aria-label="`Copy ${row.name}`" title="Copy player name" @click.stop="copyPlayerName(row)">
+                    <UiIcon name="clipboard" />
+                  </button>
+                  <button type="button" class="rounded p-1 text-slate-500 hover:bg-slate-700 hover:text-emerald-300" :aria-label="`Go to ${row.name} in Football Manager`" title="Go to player profile in FM" @click.stop="goToPlayerScreen(row)">
+                    <UiIcon name="external-link" />
+                  </button>
+                </span>
+              </div>
+              <template v-else>{{ cellText(col, row) }}</template>
             </td>
           </tr>
           <tr v-if="padBottom > 0" :style="{ height: padBottom + 'px' }" aria-hidden="true">

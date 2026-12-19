@@ -2,27 +2,37 @@
 import UiButton from '../components/ui/UiButton.vue';
 import UiInput from '../components/ui/UiInput.vue';
 import { computed, ref, watch } from 'vue';
+import { activeWatch } from '../lib/activeWatch';
 import { Popover } from '@vase-ui/vue/popover';
 import { Checkbox } from '@vase-ui/vue/checkbox';
 import TeamGroupFilters from '../components/analysis/TeamGroupFilters.vue';
+import TacticSelect from '../components/analysis/TacticSelect.vue';
 import CompareTable from '../components/analysis/CompareTable.vue';
 import type { CompareColumn } from '../components/analysis/CompareTable.vue';
-import { state } from '../stores/state';
+import { rowsById, state } from '../stores/state';
 import {
   meetsProficiency, metricColumns, metricStats, metricText, playersByExactPosition, positionSlots,
 } from '../lib/analysis';
-import { XI_FORMATIONS, isValidFormation, matchesTeamFilter, selectedTeamGroups, type Player, type Slot } from '../lib/bestxi';
+import { XI_FORMATIONS, isValidFormation, selectedTeamGroups, type Player, type Slot } from '../lib/bestxi';
 import { fmtMoney, fmtWage, fmtDate } from '../lib/format';
 import {
   caGrowth, clubLabel, divisionLabel, footLabel, fmtMeta, getAge, isEu, metaPaScore, metaScore,
   natsLabel, positionLabel, statusFlags, valueBefore,
 } from '../lib/models';
 import { metricValueColorClass, type RankedMetric } from '../lib/rankings';
+import { myClubPlayers, squadTeamGroup } from '../lib/my-player';
 
 const myClub = computed(() => String(state.meta?.myClub || '').trim().toLowerCase());
+const analysisGender = computed({
+  get: () => state.genderPreference !== 'both'
+    ? state.genderPreference
+    : state.anGender || (Number(state.meta?.myClubGender) === 1 ? 'women' : 'men'),
+  set: (value: 'men' | 'women') => { state.anGender = value; },
+});
+const analysisGenderCode = computed(() => analysisGender.value === 'women' ? 1 : 0);
 const squad = computed<Player[]>(() =>
   myClub.value
-    ? (state.players || []).filter((p) => String(p.club || '').toLowerCase() === myClub.value)
+    ? myClubPlayers(state.players || [], state.meta, ['first', 'res', 'youth'], analysisGenderCode.value)
     : [],
 );
 const squadIds = computed(() => new Set(squad.value.map((p) => p.id)));
@@ -31,7 +41,11 @@ const shortlistIds = computed<Set<unknown>>(() => {
   return value instanceof Set ? value : new Set(Array.isArray(value) ? value : []);
 });
 const shortlist = computed<Player[]>(() =>
-  (state.players || []).filter((p) => shortlistIds.value.has(p.id) && !squadIds.value.has(p.id)),
+  (state.players || []).filter((p) =>
+    shortlistIds.value.has(p.id) &&
+    !squadIds.value.has(p.id) &&
+    Number(p.gender || 0) === analysisGenderCode.value,
+  ),
 );
 const allPlayerIds = computed(() => (state.players || []).map((player) => player.id));
 
@@ -61,12 +75,13 @@ const positions = computed(() => {
   return positionSlots(formation.value);
 });
 
-watch(
+activeWatch(watch(
   () => ({
-    ids: allPlayerIds.value,
-    ready: state.dataReady,
-    club: myClub.value,
-    groups: [...cardGroups.value],
+      ids: allPlayerIds.value,
+      ready: state.dataReady,
+      club: myClub.value,
+      gender: analysisGenderCode.value,
+      groups: [...cardGroups.value],
     formation: formation.value,
     threshold: threshold.value,
     sort: cardSortState(),
@@ -97,7 +112,7 @@ watch(
     }
   },
   { deep: true, immediate: true },
-);
+));
 
 function metricColor(key: string, value: number | null | undefined, position?: string): string {
   if (key !== 'ca' && key !== 'pa' && key !== 'meta' && key !== 'metapa') return '';
@@ -105,7 +120,7 @@ function metricColor(key: string, value: number | null | undefined, position?: s
 }
 
 const playersById = computed(() =>
-  new Map((state.players || []).map((player) => [String(player.id), player])),
+  rowsById(state.players),
 );
 const filteredSquad = computed(() => {
   if (useGoAnalysis.value) {
@@ -113,7 +128,7 @@ const filteredSquad = computed(() => {
     if (!Array.isArray(ids)) return [];
     return ids.map((id: number | string) => playersById.value.get(String(id))).filter((p): p is Player => !!p);
   }
-  return squad.value.filter((p) => matchesTeamFilter(p, cardGroups.value));
+  return squad.value.filter((p) => cardGroups.value.has(squadTeamGroup(p, state.meta) || ''));
 });
 const summary = computed(() => {
   const remote = goAnalysis.value?.summary;
@@ -417,10 +432,8 @@ function reorderColumn(from: string, to: string): void {
   state.vsColCfg = { order, hidden: configured?.hidden || [] } as never;
 }
 
-const compareSquad = computed(() => squad.value.filter((p) => matchesTeamFilter(p, compareGroups.value)));
-const compareShortlist = computed(() =>
-  shortlist.value.filter((p) => matchesTeamFilter(p, compareGroups.value)),
-);
+const compareSquad = computed(() => squad.value.filter((p) => compareGroups.value.has(squadTeamGroup(p, state.meta) || '')));
+const compareShortlist = computed(() => shortlist.value);
 function eligible(players: Player[], pos: string): Player[] {
   return players.filter((p) => meetsProficiency(p, pos, compareThreshold.value));
 }
@@ -430,16 +443,17 @@ const useGoComparison = computed(() =>
 );
 const goComparisonRows = ref<Record<string, any> | null>(null);
 let comparisonRevision = 0;
-watch(
+activeWatch(watch(
   () => ({
     go: useGoComparison.value,
     groups: [...compareGroups.value],
     positions: positions.value,
     threshold: compareThreshold.value,
-    sources: {
-      club: { ids: allPlayerIds.value, club: myClub.value },
-      shortlist: { ids: [...shortlistIds.value], club: myClub.value },
-    },
+      sources: {
+        club: { ids: allPlayerIds.value, club: myClub.value },
+        shortlist: { ids: [...shortlistIds.value], club: myClub.value },
+      },
+      gender: analysisGenderCode.value,
     sort: {
       club: compareSortState('club'),
       shortlist: compareSortState('shortlist'),
@@ -461,7 +475,7 @@ watch(
     }
   },
   { deep: true, immediate: true },
-);
+));
 
 function comparisonPlayers(kind: 'club' | 'shortlist', position: string): Player[] {
   if (useGoComparison.value) {
@@ -484,6 +498,18 @@ function openPlayer(player: Player): void {
     <header class="flex flex-wrap items-center justify-between gap-3">
       <h1 class="text-lg font-semibold text-slate-100">Squad needs analysis</h1>
       <div class="flex flex-wrap items-center gap-4">
+        <div v-if="state.genderPreference === 'both'" class="flex items-center gap-2 text-xs text-slate-300" role="radiogroup" aria-label="Analysis gender">
+          <span class="text-slate-400">Gender</span>
+          <label class="inline-flex cursor-pointer items-center gap-1.5">
+            <input v-model="analysisGender" type="radio" value="men" class="accent-emerald-400" />
+            Men
+          </label>
+          <label class="inline-flex cursor-pointer items-center gap-1.5">
+            <input v-model="analysisGender" type="radio" value="women" class="accent-emerald-400" />
+            Women
+          </label>
+        </div>
+        <TacticSelect v-model="state.bestXiFormation" aria-label="Analysis tactic" />
         <TeamGroupFilters v-model="state.anTeamFilter" />
         <label class="inline-flex items-center gap-2 text-xs text-slate-400">
           Min proficiency

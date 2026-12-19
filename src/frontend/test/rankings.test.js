@@ -72,16 +72,17 @@ test('percentile classes follow the requested boundaries', () => {
   }
 });
 
-test('Wails rank colors use Go-sorted values', async () => {
+test('Wails rank colors use compact cutoffs, including ties and intermediate values', async () => {
   state.allPlayers = [{ id: 1, ca: 100 }, { id: 2, ca: 80 }, { id: 3, ca: 60 }];
   state.staff = [];
   window.api.host = 'wails';
   let calls = 0;
-  window.api.domainRankValues = async ({ metric, population }) => {
+  window.api.domainRankValues = async ({ metric, population, bands }) => {
     calls++;
     assert.equal(metric, 'ca');
     assert.equal(population, 'players');
-    return [100, 80, 60];
+    assert.equal(bands.length, 14);
+    return bands.map(limit => [100, 80, 60][Math.ceil(limit * 3 / 100) - 1]);
   };
 
   assert.equal(metricValueColorClass('ca', 60), '');
@@ -89,4 +90,6 @@ test('Wails rank colors use Go-sorted values', async () => {
   assert.equal(calls, 1);
   assert.equal(metricValueColorClass('ca', 60), 'text-red-500');
   assert.equal(metricValueColorClass('ca', 100), 'text-emerald-300 font-extrabold');
+  assert.equal(metricValueColorClass('ca', 90), 'text-orange-400');
+  assert.equal(metricValueColorClass('ca', 59), 'text-slate-400');
 });

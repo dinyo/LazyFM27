@@ -19,6 +19,7 @@ var positionRank = map[string]int{
 
 type indexedDomainPlayer struct {
 	player object
+	id     any
 	index  int
 	value  any
 }
@@ -26,8 +27,13 @@ type indexedDomainPlayer struct {
 // ApplyDomainFilters runs the active list query in Go and returns the matching
 // player IDs in display order. The browser only maps those IDs to rendered rows.
 func (a *App) ApplyDomainFilters(request object) ([]any, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
+	a.mu.RLock()
+	locked := true
+	defer func() {
+		if locked {
+			a.mu.RUnlock()
+		}
+	}()
 	if a.domainSnapshot == nil {
 		return nil, fmt.Errorf("snapshot is not loaded")
 	}
@@ -51,6 +57,9 @@ func (a *App) ApplyDomainFilters(request object) ([]any, error) {
 	interestTrials := asObject(request["interestTrials"])
 	history := asObject(request["history"])
 	historyMap := asObject(history["map"])
+	if historyMap == nil {
+		historyMap = a.domainHistory
+	}
 	historyRefIndex := asFloat(history["refIdx"])
 	historyAvailable := history["enabled"] == true
 	hideCapa := request["hideCapa"] == true
@@ -75,6 +84,18 @@ func (a *App) ApplyDomainFilters(request object) ([]any, error) {
 	selectedInterest := ""
 	if !isStaff && stringValue(filters["gameInterest"]) != "" {
 		selectedInterest = stringValue(filters["gameInterest"])
+	}
+	gender := ""
+	if !isStaff {
+		gender = stringValue(filters["gender"])
+		if gender == "" {
+			switch stringValue(request["genderPreference"]) {
+			case "men":
+				gender = "m"
+			case "women":
+				gender = "v"
+			}
+		}
 	}
 	contractMax := 0.0
 	switch stringValue(filters["contract"]) {
@@ -101,7 +122,7 @@ func (a *App) ApplyDomainFilters(request object) ([]any, error) {
 	}
 
 	out := make([]indexedDomainPlayer, 0, len(rows))
-	for index, player := range rows {
+	for _, player := range rows {
 		name := strings.TrimSpace(stringValue(player["name"]))
 		if name == "" || name == "?" {
 			continue
@@ -137,6 +158,53 @@ func (a *App) ApplyDomainFilters(request object) ([]any, error) {
 		pa := asFloat(player["pa"])
 		if pa < valueOr(filters["paMin"], 0) || pa > valueOr(filters["paMax"], 999) {
 			continue
+		}
+		if !isStaff && (valueOr(filters["heightMin"], 0) > 0 || valueOr(filters["heightMax"], 999) < 999) &&
+			!matchesOptionalRange(player["height"], filters["heightMin"], filters["heightMax"], 0, 999) {
+			continue
+		}
+		if !isStaff && !matchesOptionalRange(player["value"], filters["valueMin"], filters["valueMax"], 0, math.Inf(1)) {
+			continue
+		}
+		if !isStaff && !matchesOptionalRange(player["fee"], filters["feeMin"], filters["feeMax"], 0, math.Inf(1)) {
+			continue
+		}
+		if !matchesOptionalRange(player["wage"], filters["wageMin"], filters["wageMax"], 0, math.Inf(1)) {
+			continue
+		}
+		if !isStaff {
+			foot := strings.ToLower(strings.TrimSpace(stringValue(player["foot"])))
+			switch stringValue(filters["foot"]) {
+			case "left":
+				if foot != "left" && foot != "links" && foot != "both" && foot != "beide" {
+					continue
+				}
+			case "right":
+				if foot != "right" && foot != "rechts" && foot != "both" && foot != "beide" {
+					continue
+				}
+			case "both":
+				if foot != "both" && foot != "beide" {
+					continue
+				}
+			}
+			attributes := asObject(player["attrs"])
+			matchesAttributes := true
+			for _, raw := range asSlice(filters["advF"]) {
+				criterion := asObject(raw)
+				key := stringValue(criterion["k"])
+				value := attributes[key]
+				if value == nil && key != "" {
+					value = player[strings.ToLower(key[:1])+key[1:]]
+				}
+				if key == "" || !matchesOptionalRange(value, criterion["min"], criterion["max"], 0, 20) {
+					matchesAttributes = false
+					break
+				}
+			}
+			if !matchesAttributes {
+				continue
+			}
 		}
 		domain := asObject(player["_domain"])
 		if !isStaff && (valueOr(filters["metaMin"], 0) > 0 || valueOr(filters["metaMax"], 99) < 99) {
@@ -179,6 +247,24 @@ func (a *App) ApplyDomainFilters(request object) ([]any, error) {
 		if filters["listedOnly"] == true && player["listed"] != true && player["loanListed"] != true {
 			continue
 		}
+		if filters["setForReleaseOnly"] == true && player["setForRelease"] != true {
+			continue
+		}
+		if filters["notForSaleOnly"] == true && player["notForSale"] != true {
+			continue
+		}
+		if !isStaff {
+			switch stringValue(filters["loanStatus"]) {
+			case "loan":
+				if !isOnLoan(player) {
+					continue
+				}
+			case "notLoan":
+				if isOnLoan(player) {
+					continue
+				}
+			}
+		}
 		if selectedInterest != "" {
 			personInterest := asObject(interestTrials[id])
 			value := stringValue(personInterest[stringValue(request["interestKind"])])
@@ -189,7 +275,6 @@ func (a *App) ApplyDomainFilters(request object) ([]any, error) {
 		if filters["euOnly"] == true && domain["eu"] != true {
 			continue
 		}
-		gender := stringValue(filters["gender"])
 		if gender == "m" && asFloat(player["gender"]) == 1 {
 			continue
 		}
@@ -229,7 +314,7 @@ func (a *App) ApplyDomainFilters(request object) ([]any, error) {
 			continue
 		}
 		if isMyPlayer {
-			group := stringValue(domain["teamGroup"])
+			group := squadTeamGroup(player, meta)
 			if group == "" {
 				if hasKnownMyPlayerTeam || !myTeams["first"] {
 					continue
@@ -241,13 +326,19 @@ func (a *App) ApplyDomainFilters(request object) ([]any, error) {
 		if len(positionFilter) > 0 && !matchesPositions(player, positionFilter, threshold) {
 			continue
 		}
-		out = append(out, indexedDomainPlayer{player: player, index: index})
+		out = append(out, indexedDomainPlayer{player: player, id: player["id"]})
 	}
 
 	if sortKey != "sl" {
 		for i := range out {
 			out[i].value = playerSortValue(out[i].player, sortKey, request, historyMap)
 		}
+	}
+	// Sorting uses captured scalar values only. Detail/history updates need not
+	// wait for a full-world sort to finish.
+	a.mu.RUnlock()
+	locked = false
+	if sortKey != "sl" {
 		sort.SliceStable(out, func(i, j int) bool {
 			left, right := out[i].value, out[j].value
 			if isEmptyValue(left) {
@@ -262,9 +353,25 @@ func (a *App) ApplyDomainFilters(request object) ([]any, error) {
 	}
 	ids := make([]any, 0, len(out))
 	for _, item := range out {
-		ids = append(ids, item.player["id"])
+		ids = append(ids, item.id)
 	}
 	return ids, nil
+}
+
+func matchesOptionalRange(value, minimum, maximum any, defaultMin, defaultMax float64) bool {
+	if minimum == nil && maximum == nil {
+		return true
+	}
+	min := defaultMin
+	max := defaultMax
+	if n, ok := domainNumber(minimum); ok {
+		min = n
+	}
+	if n, ok := domainNumber(maximum); ok {
+		max = n
+	}
+	number, ok := domainNumber(value)
+	return ok && number >= min && number <= max
 }
 
 func historyGrowth(player object, point []any) (float64, bool) {
@@ -279,6 +386,9 @@ func historyGrowth(player object, point []any) (float64, bool) {
 }
 
 func matchesMyClub(player, meta object, myClubID float64, myClub string) bool {
+	if meta["myClubGender"] != nil && asFloat(player["gender"]) != asFloat(meta["myClubGender"]) {
+		return false
+	}
 	if myClubID > 0 {
 		ids := []any{player["clubId"], player["ownerClubId"]}
 		hasID := false
@@ -298,9 +408,23 @@ func matchesMyClub(player, meta object, myClubID float64, myClub string) bool {
 	if myClub == "" {
 		myClub = foldDomain(stringValue(meta["myClub"]))
 	}
-	return myClub != "" &&
-		(foldDomain(stringValue(player["club"])) == myClub ||
-			foldDomain(stringValue(player["ownerClub"])) == myClub)
+	return myClub != "" && (foldDomain(stringValue(player["club"])) == myClub ||
+		foldDomain(stringValue(player["ownerClub"])) == myClub)
+}
+
+func squadTeamGroup(player, meta object) string {
+	if player["isYouth"] == true {
+		return "youth"
+	}
+	if owner := foldDomain(stringValue(player["ownerClub"])); owner != "" &&
+		owner == foldDomain(stringValue(meta["myClub"])) && owner != foldDomain(stringValue(player["club"])) &&
+		player["ownerTeamType"] != nil {
+		return stringValue(teamGroup(player["ownerTeamType"]))
+	}
+	if group := stringValue(asObject(player["_domain"])["teamGroup"]); group != "" {
+		return group
+	}
+	return stringValue(playerTeamGroup(player))
 }
 
 func matchesPositions(player object, filter map[string]bool, threshold float64) bool {
@@ -422,6 +546,10 @@ func queryScore(domain object, key, position string) (float64, bool) {
 		return 0, false
 	}
 	if position != "" {
+		if scores, ok := domain[key+"ByPosition"].(map[string]float64); ok {
+			score, found := scores[position]
+			return score, found
+		}
 		return domainNumber(asObject(domain[key+"ByPosition"])[position])
 	}
 	return domainNumber(domain[key])

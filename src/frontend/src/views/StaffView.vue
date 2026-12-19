@@ -1,8 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
-import UiButton from '../components/ui/UiButton.vue';
-import UiIcon from '../components/ui/UiIcon.vue';
-import { state, applyFilters } from '../stores/state';
+import { computed, ref } from 'vue';
+import { state } from '../stores/state';
 import DataTable from '../components/DataTable.vue';
 import type { Column } from '../components/DataTable.vue';
 import FilterSidebar from '../components/FilterSidebar.vue';
@@ -21,11 +19,6 @@ import {
   STAFF_TRAINING_CATEGORIES,
   staffTrainingStars,
 } from '../lib/models';
-
-onMounted(() => {
-  state.mode = 'staff';
-  applyFilters();
-});
 
 const staffTrainingLabel: Record<string, string> = {
   coachAttTac: 'Att/Tac',
@@ -76,19 +69,14 @@ const columns: Column[] = [
   })),
 ];
 
-const rows = computed(() => (state.filtered as any[]) ?? []);
+const rows = computed<any[]>((previous) => state.mode === 'staff' ? state.filtered : previous ?? []);
 const selectedIds = ref<Set<number>>(new Set());
-const showFilters = ref(true);
 </script>
 
 <template>
   <section class="flex h-full min-h-0 gap-3">
-    <div class="flex shrink-0 flex-col gap-2" :class="showFilters ? 'w-64' : 'w-auto'">
-      <UiButton class="justify-between gap-3" :class="showFilters ? 'w-full' : ''" @click="showFilters = !showFilters">
-        <span>{{ showFilters ? 'Hide filters' : 'Show filters' }}</span>
-        <UiIcon :name="showFilters ? 'chevron-left' : 'chevron-right'" />
-      </UiButton>
-      <FilterSidebar v-show="showFilters" mode="staff" class="min-h-0 flex-1" />
+    <div class="flex w-64 shrink-0 flex-col gap-2">
+      <FilterSidebar mode="staff" class="min-h-0 flex-1" />
     </div>
     <div class="flex min-h-0 min-w-0 flex-1 flex-col gap-2">
       <EmptyState v-if="!rows.length" message="No staff match these filters." />

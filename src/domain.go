@@ -215,12 +215,18 @@ func (a *App) loadSnapshot(data object) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	playersByID := make(map[string]object)
+	for _, player := range asRows(dump["players"]) {
+		playersByID[idKey(player["id"])] = player
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if revision != a.dumpRevision {
 		return nil, errors.New("the dump changed while loading; reload the dump")
 	}
 	a.domainSnapshot = dump
+	a.domainPlayers = playersByID
+	a.domainHistory = nil
 	return encoded, nil
 }
 
@@ -263,9 +269,15 @@ func (a *App) PlayerDomainDetails(ids []any) (object, error) {
 		wanted[idKey(id)] = true
 	}
 	results := object{}
-	for _, player := range asRows(a.domainSnapshot["players"]) {
-		id := idKey(player["id"])
-		if !wanted[id] {
+	if a.domainPlayers == nil {
+		a.domainPlayers = make(map[string]object)
+		for _, player := range asRows(a.domainSnapshot["players"]) {
+			a.domainPlayers[idKey(player["id"])] = player
+		}
+	}
+	for id := range wanted {
+		player := a.domainPlayers[id]
+		if player == nil {
 			continue
 		}
 		domain := asObject(player["_domain"])
@@ -284,6 +296,7 @@ func (a *App) SetDomainHistory(data object) (object, error) {
 		return nil, errors.New("snapshot is not loaded")
 	}
 	history := asObject(data["map"])
+	a.domainHistory = history
 	enabled := data["enabled"] == true
 	updates := object{}
 	for _, player := range asRows(a.domainSnapshot["players"]) {
@@ -495,9 +508,55 @@ func clubID(club object) any {
 	return club["id"]
 }
 
-func domainPlayerMatchesClub(player object, club string) bool {
+func domainPlayerMatchesClub(player object, club string, meta object) bool {
 	wanted := strings.ToLower(strings.TrimSpace(club))
-	return wanted != "" && strings.ToLower(stringValue(player["club"])) == wanted
+	if wanted == foldDomain(stringValue(meta["myClub"])) && meta["myClubGender"] != nil &&
+		asFloat(player["gender"]) != asFloat(meta["myClubGender"]) {
+		return false
+	}
+	return wanted != "" && (foldDomain(stringValue(player["club"])) == wanted ||
+		foldDomain(stringValue(player["ownerClub"])) == wanted)
+}
+
+func domainMetaForGender(meta object, rawGender any) object {
+	if rawGender == nil || rawGender == "" {
+		return meta
+	}
+	gender, ok := domainNumber(rawGender)
+	if !ok {
+		switch strings.ToLower(strings.TrimSpace(stringValue(rawGender))) {
+		case "men", "m":
+			gender = 0
+		case "women", "v":
+			gender = 1
+		default:
+			return meta
+		}
+	}
+	copy := object{}
+	for key, value := range meta {
+		copy[key] = value
+	}
+	copy["myClubGender"] = gender
+	return copy
+}
+
+func domainGenderMatches(player object, rawGender any) bool {
+	if rawGender == nil || rawGender == "" {
+		return true
+	}
+	gender, ok := domainNumber(rawGender)
+	if !ok {
+		switch strings.ToLower(strings.TrimSpace(stringValue(rawGender))) {
+		case "men", "m":
+			gender = 0
+		case "women", "v":
+			gender = 1
+		default:
+			return true
+		}
+	}
+	return asFloat(player["gender"]) == gender
 }
 
 var staffJobFamilies = []string{
@@ -563,7 +622,7 @@ func enrichPlayer(player object, preset *metaPreset, meta object) {
 func enrichPlayerWithContext(player object, preset *metaPreset, context domainEnrichmentContext) {
 	age := playerAgeWithContext(player, context)
 	free := isFreePlayer(player)
-	group := teamGroup(player["teamType"])
+	group := playerTeamGroup(player)
 	metaByPosition := map[string]float64{}
 	metaGroup := map[string]string{}
 	metaPaByPosition := map[string]float64{}
@@ -1246,14 +1305,21 @@ func teamGroup(value any) any {
 	if n == 0 {
 		return "first"
 	}
-	if n >= 10 {
-		return "youth"
-	}
 	switch int(n) {
-	case 1, 2, 3, 4, 5, 6, 7, 8, 9, 30:
+	case 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 30:
 		return "res"
 	}
+	if n == 11 || n >= 13 {
+		return "youth"
+	}
 	return nil
+}
+
+func playerTeamGroup(player object) any {
+	if player["isYouth"] == true {
+		return "youth"
+	}
+	return teamGroup(player["teamType"])
 }
 
 func playerClubLabel(player object) string {
@@ -1267,6 +1333,12 @@ func playerClubLabel(player object) string {
 		return "Unknown club"
 	}
 	return "Free agent"
+}
+
+func isOnLoan(player object) bool {
+	club := foldDomain(stringValue(player["club"]))
+	ownerClub := foldDomain(stringValue(player["ownerClub"]))
+	return club != "" && ownerClub != "" && club != ownerClub
 }
 
 func playerStatusFlags(player object, free bool) []any {

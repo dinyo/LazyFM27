@@ -26,6 +26,29 @@ type history struct {
 	Players map[uint32]historyPoints `json:"players"`
 }
 
+type cachedHistory struct {
+	info os.FileInfo
+	data history
+}
+
+// Call with historyMu held. Published histories are immutable; writers read a
+// separate copy and invalidate the cache only after a successful write.
+func (a *App) cachedHistory(path string) history {
+	info, err := os.Stat(path)
+	if cached, ok := a.historyCache[path]; ok && err == nil &&
+		cached.info.Size() == info.Size() && cached.info.ModTime() == info.ModTime() {
+		return cached.data
+	}
+	h := readHistory(path)
+	if err == nil {
+		if a.historyCache == nil {
+			a.historyCache = make(map[string]cachedHistory)
+		}
+		a.historyCache[path] = cachedHistory{info: info, data: h}
+	}
+	return h
+}
+
 func (a *App) historyPath(manager string) string {
 	if manager == "" {
 		manager = "default"
@@ -85,8 +108,8 @@ func (a *App) HistoryAdd(manager, date string, players []historyPlayer) error {
 	if manager == "" || len(date) != 10 {
 		return nil
 	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
+	a.historyMu.Lock()
+	defer a.historyMu.Unlock()
 	path := a.historyPath(manager)
 	reset, _ := os.ReadFile(path + ".reset")
 	if date <= strings.TrimSpace(string(reset)) {
@@ -137,11 +160,17 @@ func (a *App) HistoryAdd(manager, date string, players []historyPlayer) error {
 			}
 		}
 	}
-	return writeHistory(path, h)
+	if err := writeHistory(path, h); err != nil {
+		return err
+	}
+	delete(a.historyCache, path)
+	return nil
 }
 
 func (a *App) HistoryDeltas(manager string, since *string) object {
-	h := readHistory(a.historyPath(manager))
+	a.historyMu.Lock()
+	h := a.cachedHistory(a.historyPath(manager))
+	a.historyMu.Unlock()
 	players := make(map[uint32][5]any)
 	if since != nil {
 		indexes := make(map[string]int, len(h.Dates))
@@ -170,7 +199,9 @@ func (a *App) HistoryDeltas(manager string, since *string) object {
 }
 
 func (a *App) HistorySeries(id uint32, manager string) object {
-	h := readHistory(a.historyPath(manager))
+	a.historyMu.Lock()
+	h := a.cachedHistory(a.historyPath(manager))
+	a.historyMu.Unlock()
 	entries := h.Players[id]
 	if entries == nil {
 		entries = historyPoints{}
@@ -179,8 +210,8 @@ func (a *App) HistorySeries(id uint32, manager string) object {
 }
 
 func (a *App) HistoryClear(manager, date string) (object, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
+	a.historyMu.Lock()
+	defer a.historyMu.Unlock()
 	path := a.historyPath(manager)
 	if err := writeLocal(path+".reset", []byte(date)); err != nil {
 		return nil, err
@@ -189,5 +220,6 @@ func (a *App) HistoryClear(manager, date string) (object, error) {
 	if err := writeHistory(path, h); err != nil {
 		return nil, err
 	}
+	delete(a.historyCache, path)
 	return object{"ok": true}, nil
 }

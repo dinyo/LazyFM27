@@ -101,8 +101,21 @@ test('matchesTeamFilter reads the player team type through teamGroup', () => {
   resetState();
   assert.equal(xi.matchesTeamFilter({ id: 1, teamType: 0 }, new Set(['first'])), true);
   assert.equal(xi.matchesTeamFilter({ id: 1, teamType: 1 }, new Set(['first'])), false);
-  assert.equal(xi.matchesTeamFilter({ id: 1, teamType: 10 }, new Set(['youth'])), true);
+  assert.equal(xi.matchesTeamFilter({ id: 1, teamType: 10 }, new Set(['res'])), true);
+  assert.equal(xi.matchesTeamFilter({ id: 1, teamType: 12 }, new Set(['res'])), true);
+  assert.equal(xi.matchesTeamFilter({ id: 1, teamType: 11 }, new Set(['youth'])), true);
+  assert.equal(xi.matchesTeamFilter({ id: 1, teamType: 10, isYouth: true }, new Set(['youth'])), true);
   assert.equal(xi.matchesTeamFilter({ id: 1 }, new Set(['first'])), false);
+});
+
+test('club nation uses the explicit country qualifier in the division', () => {
+  resetState();
+  const clubs = [
+    { id: 1, name: 'Town FC', div: 'Premier League - Spain' },
+    { id: 2, name: 'Town United', nation: 'England', div: 'Premier League' },
+  ];
+  assert.equal(an.clubColumns().find((column) => column.key === 'nation').get(clubs[0]), 'Spain');
+  assert.deepEqual(an.filterClubs(clubs, { nation: 'england' }).map((club) => club.id), [2]);
 });
 
 test('slotFmPositions narrows by side so AML and AMC never share a code', () => {

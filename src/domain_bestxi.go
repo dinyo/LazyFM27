@@ -37,8 +37,8 @@ type domainLineupResult struct {
 // CalculateBestXI performs lineup assignment, position scoring indexes and
 // remaining-player grouping entirely in Go. Request IDs preserve UI team order.
 func (a *App) CalculateBestXI(request object) (object, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
+	a.mu.RLock()
+	defer a.mu.RUnlock()
 	if a.domainSnapshot == nil {
 		return nil, errors.New("snapshot is not loaded")
 	}
@@ -47,11 +47,22 @@ func (a *App) CalculateBestXI(request object) (object, error) {
 		return nil, err
 	}
 	players := selectDomainPlayers(asRows(a.domainSnapshot["players"]), asSlice(request["ids"]))
+	meta := asObject(a.domainSnapshot["meta"])
+	clubMeta := domainMetaForGender(meta, request["gender"])
+	if _, hasGender := request["gender"]; hasGender {
+		filtered := make([]object, 0, len(players))
+		for _, player := range players {
+			if domainGenderMatches(player, request["gender"]) {
+				filtered = append(filtered, player)
+			}
+		}
+		players = filtered
+	}
 	if club, hasClub := request["club"]; hasClub {
 		clubName := stringValue(club)
 		filtered := make([]object, 0, len(players))
 		for _, player := range players {
-			if domainPlayerMatchesClub(player, clubName) {
+			if domainPlayerMatchesClub(player, clubName, clubMeta) {
 				filtered = append(filtered, player)
 			}
 		}
@@ -61,7 +72,7 @@ func (a *App) CalculateBestXI(request object) (object, error) {
 		groups := stringSet(asSlice(rawGroups))
 		filtered := make([]object, 0, len(players))
 		for _, player := range players {
-			if groups[stringValue(asObject(player["_domain"])["teamGroup"])] {
+			if groups[squadTeamGroup(player, clubMeta)] {
 				filtered = append(filtered, player)
 			}
 		}

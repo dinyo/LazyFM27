@@ -15,6 +15,7 @@ export interface Player {
   club?: string;
   clubId?: number;
   teamType?: string | number;
+  isYouth?: boolean;
   ca?: number;
   pa?: number;
   [key: string]: unknown;
@@ -468,7 +469,7 @@ export function selectedTeamGroups(filter: unknown): Set<string> {
 }
 
 export function matchesTeamFilter(player: Player, groups: Set<string>): boolean {
-  return groups.has(String(teamGroup(player.teamType)));
+  return groups.has(String(teamGroup(player)));
 }
 
 export interface RemainingRow {

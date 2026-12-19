@@ -14,6 +14,7 @@ export interface CompareColumn {
 </script>
 
 <script setup lang="ts">
+import ClubName from '../ClubName.vue';
 import { computed } from 'vue';
 import {
   createSortedRowModel,
@@ -200,7 +201,8 @@ function dropColumn(key: string): void {
                    column.cellClass?.(valueOf(column, player), player, props.pos),
                  ]"
                  :style="columnStyle(column)">
-              {{ cellText(column, player) }}
+               <ClubName v-if="column.key === 'club'" :player="player" />
+               <template v-else>{{ cellText(column, player) }}</template>
             </td>
           </tr>
           <tr v-if="!rows.length">

@@ -2,12 +2,13 @@
 import UiButton from '../components/ui/UiButton.vue';
 import UiInput from '../components/ui/UiInput.vue';
 import UiIcon from '../components/ui/UiIcon.vue';
+import UiSelect from '../components/ui/UiSelect.vue';
 import { computed, onMounted, ref, watch } from 'vue';
 import { Dialog } from '@vase-ui/vue/dialog';
 import { Select } from '@vase-ui/vue/select';
 import { Switch } from '@vase-ui/vue/switch';
 import { Tooltip } from '@vase-ui/vue/tooltip';
-import { state } from '../stores/state';
+import { state, applyFilters } from '../stores/state';
 import PresetPanel from '../components/preset/PresetPanel.vue';
 import { DEFAULT_FONT_SIZE, MAX_FONT_SIZE, MIN_FONT_SIZE, loadFontSize, saveFontSize } from '../lib/fontSize';
 import pkg from '../../package.json';
@@ -24,6 +25,19 @@ const currency = computed({ get: () => state.cur, set: (v: string) => { state.cu
 const wagePer = computed({ get: () => state.wagePer, set: (v: string) => { state.wagePer = v; persist('fm27ms_wageper', v); } });
 const hideCapa = computed({ get: () => state.hideCapa, set: (v: boolean) => { state.hideCapa = v; persist('fm27ms_hidecapa', v ? '1' : '0'); } });
 const hideMeta = computed({ get: () => state.hideMeta, set: (v: boolean) => { state.hideMeta = v; persist('fm27ms_hidemeta', v ? '1' : '0'); } });
+const genderPreference = computed({
+  get: () => state.genderPreference,
+  set: (value: 'both' | 'men' | 'women') => {
+    state.genderPreference = value;
+    persist('fm27ms_gender', value);
+    applyFilters();
+  },
+});
+const genderOptions = [
+  { value: 'both', label: 'Both' },
+  { value: 'men', label: 'Men only' },
+  { value: 'women', label: 'Women only' },
+];
 
 const DB: Record<string, string> = { men: 'Men', women: 'Women', both: 'Both' };
 const wailsHost = window.api?.host === 'wails';
@@ -92,7 +106,7 @@ onMounted(async () => {
     <div class="mx-auto max-w-3xl space-y-5 pb-10">
       <header>
         <h2 class="text-xl font-bold text-slate-100">Settings</h2>
-        <p class="mt-1 text-xs text-slate-500">FM27 MetaScout v{{ version }} · Football Manager 27 only</p>
+        <p class="mt-1 text-xs text-slate-500">LazyFM27 v{{ version }} · Football Manager 27 only</p>
       </header>
 
       <section class="space-y-4 rounded-xl border border-slate-700/60 bg-slate-800/30 p-4">
@@ -137,6 +151,10 @@ onMounted(async () => {
                 </Select.Positioner>
               </Select.Portal>
             </Select.Root>
+          </label>
+          <label class="flex items-center justify-between gap-3 text-xs text-slate-300">
+            Gender
+            <UiSelect v-model="genderPreference" :options="genderOptions" aria-label="Gender preference" class="w-32" />
           </label>
           <label class="flex items-center justify-between gap-3 text-xs text-slate-300">
              Font size
@@ -202,7 +220,7 @@ onMounted(async () => {
         <h3 class="text-xs font-bold uppercase tracking-wider text-slate-400">Data &amp; diagnostics</h3>
         <div class="flex flex-wrap items-center gap-3">
           <UiButton class="rounded border border-rose-500/50 px-3 py-1.5 text-xs text-rose-300 hover:bg-rose-500/10" @click="confirmOpen = true">Clear all data</UiButton>
-          <UiButton class="rounded border border-slate-600 px-3 py-1.5 text-xs text-slate-300 hover:border-sky-500 hover:text-sky-300" :disabled="diagBusy" @click="runDiag">
+          <UiButton class="rounded border border-slate-600 px-3 py-1.5 text-xs text-slate-300 hover:border-sky-500 hover:text-sky-300" :loading="diagBusy" @click="runDiag">
             {{ diagBusy ? 'Running…' : 'Run diagnostics' }}
           </UiButton>
           <div class="flex items-center gap-1 text-xs text-slate-500">
@@ -236,7 +254,7 @@ onMounted(async () => {
           </Dialog.Description>
           <div class="mt-5 flex justify-end gap-2">
             <Dialog.Close class="rounded border border-slate-700 px-3 py-1.5 text-xs text-slate-400">Cancel</Dialog.Close>
-            <UiButton class="rounded bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-500 disabled:opacity-50" :disabled="clearing" @click="clearAll">
+            <UiButton class="rounded bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-500 disabled:opacity-50" :loading="clearing" @click="clearAll">
               {{ clearing ? 'Clearing…' : 'Clear all data' }}
             </UiButton>
           </div>

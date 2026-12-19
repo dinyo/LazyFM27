@@ -187,6 +187,15 @@ const chips = computed<Chip[]>(() => {
       },
     });
   }
+  if (f.loanStatus) {
+    out.push({
+      key: 'loanStatus',
+      label: f.loanStatus === 'loan' ? 'On loan' : 'Not on loan',
+      clear: () => {
+        f.loanStatus = '';
+      },
+    });
+  }
 
   if (f.shortlistOnly) {
     out.push({

@@ -19,17 +19,14 @@ const emit = defineEmits<{
 }>();
 
 const ROLE_LABEL: Record<string, string> = {
-  gk: 'Goalkeeper', sk: 'Sweeper Keeper', cd: 'Central Defender', bpd: 'Ball Playing Defender',
-  fb: 'Full Back', wb: 'Wing Back',
-  dm: 'Defensive Midfielder', dlp: 'Deep Lying Playmaker', bwm: 'Ball Winning Midfielder',
-  cm: 'Central Midfielder', b2b: 'Box-to-Box Midfielder', ap: 'Advanced Playmaker',
-  wing: 'Winger', if: 'Inside Forward', am: 'Attacking Midfielder',
-  af: 'Advanced Forward', poacher: 'Poacher', tm: 'Target Forward', cf: 'Complete Forward',
+  gk: 'GK', sk: 'SK', cd: 'CD', bpd: 'BPD', fb: 'FB', wb: 'WB',
+  dm: 'DM', dlp: 'DLP', bwm: 'BWM', cm: 'CM', b2b: 'B2B', ap: 'AP',
+  wing: 'W', if: 'IF', am: 'AM', af: 'AF', poacher: 'P', tm: 'TM', cf: 'CF',
 };
 
 function roleLabel(slot: ScoredSlot): string {
   const side = slot.l < 30 ? 'Left' : slot.l > 70 ? 'Right' : '';
-  return `${ROLE_LABEL[slot.role] || slot.role.toUpperCase()}${side ? ` (${side})` : ''}`;
+  return `${ROLE_LABEL[slot.role] || slot.role.toUpperCase()}${side ? ` (${side === 'Left' ? 'L' : 'R'})` : ''}`;
 }
 
 function scoreClass(score: number, pos: string): string {
@@ -71,7 +68,7 @@ function scoreClass(score: number, pos: string): string {
       <div v-else class="rounded border border-dashed border-emerald-100/30 bg-slate-900/60 px-2 py-0.5 text-xs text-emerald-100/50">
         –
       </div>
-       <UiButton v-if="slot.player" type="button" class="max-w-24 truncate text-xs text-slate-100 hover:text-emerald-300"
+        <UiButton v-if="slot.player" type="button" class="max-w-16 truncate text-xs text-slate-100 hover:text-emerald-300"
                :title="slot.player.name" @click="emit('select', slot.player!)">
         {{ slot.player.name }}
       </UiButton>

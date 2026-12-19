@@ -34,6 +34,7 @@ if ($Probe) {
     $reader = (Get-ChildItem "$PSScriptRoot\Reader\*.cs").FullName
     $reader += "$PSScriptRoot\LineupProbe.cs"
     $reader += "$PSScriptRoot\GameShortlist.cs"
+    $reader += "$PSScriptRoot\PlayerScreen.cs"
     $refs += "/r:$GamePath\dotnet\Microsoft.Win32.Primitives.dll"
     $extra = foreach ($n in 'System.IO.Pipes','System.Linq','System.Threading','System.Threading.Tasks.Parallel','System.Collections.Concurrent','System.Memory','System.Text.RegularExpressions','System.Text.Encoding.Extensions','System.Runtime.Extensions') { "/r:$GamePath\dotnet\$n.dll" }
     & $csc /nologo /noconfig /nostdlib /deterministic /optimize /unsafe /target:library "/out:$Output" @refs @extra @reader "$PSScriptRoot\Scout.cs" "$PSScriptRoot\Plugin.cs" "$PSScriptRoot\HolidayCredit.cs" "$PSScriptRoot\SelectionProbe.cs" "$PSScriptRoot\PlayingTimeHappiness.cs" "$PSScriptRoot\DebugTransferValueProbe.cs"

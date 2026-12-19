@@ -1,13 +1,12 @@
 <script setup lang="ts">
 import { computed, reactive, ref, toRaw, watch } from 'vue';
+import { activeWatch } from '../lib/activeWatch';
 import ClubFilterSidebar from '../components/ClubFilterSidebar.vue';
-import UiButton from '../components/ui/UiButton.vue';
-import UiIcon from '../components/ui/UiIcon.vue';
 import DataTable from '../components/DataTable.vue';
 import type { Column } from '../components/DataTable.vue';
 import { state } from '../stores/state';
 import {
-  clubColumns, clubKey, clubMoneyText, filterClubs,
+  clubColumns, clubKey, clubMoneyText, clubNation, filterClubs,
   type Club, type ClubColumn, type ClubFilters, type ClubRange,
 } from '../lib/analysis';
 
@@ -19,7 +18,6 @@ const filters = reactive<ClubFilters>({
   division: '',
   ranges: {},
 });
-const showFilters = ref(true);
 const useGoClubFilter = computed(() => {
   state.dataReady;
   return window.api?.host === 'wails';
@@ -93,7 +91,7 @@ const clubs = computed<Club[]>(() => {
         id: Number.isSafeInteger(id) && id > 0 ? id : nextFreeId(),
         name,
         div: player.div || null,
-        nation: player.clubNation || null,
+        nation: player.clubNation || clubNation({ div: player.div }),
         reputation: Number.isFinite(Number(player.clubRep)) ? Number(player.clubRep) : undefined,
         _fm27Synthetic: true,
       };
@@ -103,7 +101,7 @@ const clubs = computed<Club[]>(() => {
   return [...byName.values()];
 });
 
-watch(
+activeWatch(watch(
   () => ({
     filters: JSON.parse(JSON.stringify(filters)),
     keys: clubs.value.map(clubKey),
@@ -133,8 +131,8 @@ watch(
     }
   },
   { deep: true, immediate: true },
-);
-watch(
+));
+activeWatch(watch(
   () => [useGoClubFilter.value, state.dataReady, state.dumpStamp] as const,
   async ([useGo, ready]) => {
     const revision = ++clubFacetRevision;
@@ -150,10 +148,11 @@ watch(
     }
   },
   { immediate: true },
-);
+));
 const columns = computed(() =>
   allColumns.filter((column) =>
     column.key === 'name' ||
+    column.key === 'nation' ||
     clubs.value.some((club) => {
       const value = valueOf(club, column);
       return value != null && value !== '';
@@ -200,7 +199,7 @@ const nations = computed(() => {
   if (useGoClubFilter.value) {
     return Array.isArray(goClubFacets.value?.nations) ? goClubFacets.value.nations : [];
   }
-  return [...new Set(clubs.value.map((c) => String(c.nation || '')).filter(Boolean))].sort();
+  return [...new Set(clubs.value.map(clubNation).filter(Boolean))].sort();
 });
 const divisions = computed(() => {
   if (useGoClubFilter.value) {
@@ -234,13 +233,8 @@ function cell(club: Club, column: ClubColumn): string {
 
 <template>
   <section class="flex h-full min-h-0 gap-3">
-    <div class="flex shrink-0 flex-col gap-2" :class="showFilters ? 'w-64' : 'w-auto'">
-      <UiButton class="justify-between gap-3" :class="showFilters ? 'w-full' : ''" @click="showFilters = !showFilters">
-        <span>{{ showFilters ? 'Hide filters' : 'Show filters' }}</span>
-        <UiIcon :name="showFilters ? 'chevron-left' : 'chevron-right'" />
-      </UiButton>
+    <div class="flex w-64 shrink-0 flex-col gap-2">
       <ClubFilterSidebar
-        v-show="showFilters"
         :model-value="filters"
         :nations="nations"
         :divisions="divisions"
@@ -251,7 +245,7 @@ function cell(club: Club, column: ClubColumn): string {
 
     <div class="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
       <header class="flex flex-wrap items-center justify-between gap-3">
-        <div>
+          <div>
           <h1 class="text-lg font-semibold text-slate-100">Clubs</h1>
           <p class="text-xs text-slate-400">Club overview. Use the filters on the left to find a club quickly.</p>
         </div>

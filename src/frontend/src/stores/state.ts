@@ -1,8 +1,9 @@
 // Single reactive store. Views read from it and dispatch actions; the parsed
 // dump is assigned here once, after the worker has finished and the adapter has
 // normalized the reader's schema.
-import { markRaw, reactive, toRaw, watch } from 'vue';
+import { markRaw, reactive, shallowRef, toRaw, watch } from 'vue';
 import { interestLevels, trialLabel } from '../lib/interest';
+import { squadTeamGroup } from '../lib/my-player';
 import { api, onDumpChunk, onDumpEnd } from '../lib/bridge';
 import { adaptFmfDump, normalizeShortlistIds } from '../lib/parse-core.js';
 import {
@@ -11,6 +12,7 @@ import {
   clubLabel,
   isEu,
   isFree,
+  isOnLoan,
   isRecruitableStaff,
   metaPaScore,
   metaScore,
@@ -20,7 +22,7 @@ import {
   applyDomainResults,
   staffRoleKeys,
   statusFlags,
-  teamGroup,
+  metaRevision,
   valueBefore,
 } from '../lib/models';
 
@@ -88,7 +90,19 @@ function swriteRaw(key: string, value: string): void {
 
 const FILTER_TAB_MODES = new Set(['players', 'staff', 'shortlist', 'myplayer']);
 const FILTER_TAB_STORAGE_KEY = 'fm27ms_filter_tabs_v1';
-let domainFilterRevision = 0;
+let domainFilterScheduled = false;
+const rowIndexes = new WeakMap<any[], Map<string, any>>();
+
+/** Immutable dump arrays get one reusable index, not one allocation per click. */
+export function rowsById(rows: any[]): Map<string, any> {
+  rows = toRaw(rows);
+  let index = rowIndexes.get(rows);
+  if (!index) {
+    index = new Map(rows.map((row) => [String(row.id), row]));
+    rowIndexes.set(rows, index);
+  }
+  return index;
+}
 
 type FilterState = {
   [key: string]: any;
@@ -110,16 +124,22 @@ type FilterState = {
   metaMax: number;
   metaPaMin: number;
   metaPaMax: number;
+  feeMin: number | null;
   feeMax: number | null;
   euOnly: boolean;
   gender: string;
+  setForReleaseOnly: boolean;
+  notForSaleOnly: boolean;
+  loanStatus: '' | 'loan' | 'notLoan';
   wonderkidOnly: boolean;
   transferStatus: string;
   contract: string;
   role: string;
   staffRole: string;
   recruitableOnly: boolean;
+  wageMin: number | null;
   wageMax: number | null;
+  valueMin: number | null;
   valueMax: number | null;
   shortlistOnly: boolean;
   myClubOnly: boolean;
@@ -129,7 +149,7 @@ type FilterState = {
   growthMin: number | null;
   growthMax: number | null;
   newOnly: boolean;
-  advF: any[];
+  advF: Array<{ k: string; min: number | null; max: number | null }>;
   advStaffF: any[];
 };
 
@@ -153,16 +173,22 @@ function createFilterDefaults(): FilterState {
     metaMax: 99,
     metaPaMin: 0,
     metaPaMax: 99,
+    feeMin: null,
     feeMax: null,
     euOnly: false,
     gender: '',
+    setForReleaseOnly: false,
+    notForSaleOnly: false,
+    loanStatus: '',
     wonderkidOnly: false,
     transferStatus: '',
     contract: '',
     role: '',
     staffRole: '',
     recruitableOnly: true,
+    wageMin: null,
     wageMax: null,
+    valueMin: null,
     valueMax: null,
     shortlistOnly: false,
     myClubOnly: false,
@@ -184,17 +210,21 @@ function normalizeFilters(value: unknown): FilterState {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return defaults;
   const source = value as Record<string, unknown>;
   const next = { ...defaults, ...source } as FilterState;
+  next.loanStatus = source.loanStatus === 'loan' || source.loanStatus === 'notLoan'
+    ? source.loanStatus
+    : source.onLoanOnly === true ? 'loan' : '';
+  delete (next as any).onLoanOnly;
   next.pos = Array.isArray(source.pos) ? source.pos.map(String) : defaults.pos;
-  // Removed filter controls must not remain active through older saved state.
-  next.heightMin = defaults.heightMin;
-  next.heightMax = defaults.heightMax;
-  next.foot = defaults.foot;
-  next.valueMax = defaults.valueMax;
-  next.feeMax = defaults.feeMax;
-  next.wageMax = defaults.wageMax;
-  next.wonderkidOnly = defaults.wonderkidOnly;
-  next.role = defaults.role;
-  next.advF = [];
+  next.advF = Array.isArray(source.advF)
+    ? source.advF
+        .filter((item): item is { k: string; min: number | null; max: number | null } =>
+          !!item && typeof item === 'object' && typeof (item as any).k === 'string')
+        .map((item) => ({
+          k: item.k,
+          min: typeof item.min === 'number' && Number.isFinite(item.min) ? item.min : null,
+          max: typeof item.max === 'number' && Number.isFinite(item.max) ? item.max : null,
+        }))
+    : [];
   next.advStaffF = [];
   return next;
 }
@@ -254,7 +284,9 @@ export const state = reactive({
 
   sortKey: 'ca',
   sortDir: -1,
-  selected: null as any,
+  // Snapshot records are immutable to the renderer. Detail patches replace
+  // the selection, so Vue only needs to track the selected reference.
+  selected: shallowRef<any>(null),
   shortlist: ids('fm27ms_shortlist'),
   bulkSelected: new Set<number>(),
 
@@ -262,6 +294,7 @@ export const state = reactive({
   loadProgress: 0,
   loadPhase: '',
   dataReady: false,
+  filtersLoading: false,
   loadError: null as string | null,
   status: 'idle',
   dumpStamp: null as string | null,
@@ -270,6 +303,7 @@ export const state = reactive({
   myPlayerTeamFilter: jarr<string>('fm27ms_myplayer_team_filter', ['first']),
   hideCapa: sread('fm27ms_hidecapa', '0') === '1',
   hideMeta: sread('fm27ms_hidemeta', '0') === '1',
+  genderPreference: sread('fm27ms_gender', 'both') as 'both' | 'men' | 'women',
   role: sread('fm27ms_role', ''),
   compare: [] as number[],
   refYear: new Date().getFullYear(),
@@ -286,13 +320,15 @@ export const state = reactive({
   xiProfThreshold: intInRange('fm27ms_xi_prof_threshold', 15, 1, 20),
   xiIgnored: ids('fm27ms_xi_ignored'),
   anTeamFilter: jarr<string>('fm27ms_an_team_filter', ['first']),
+  anGender: sread('fm27ms_an_gender', '') as '' | 'men' | 'women',
   anProfThreshold: intInRange('fm27ms_an_prof_threshold', 15, 1, 20),
   anCardSort: jobj('fm27ms_an_card_sort', { key: 'ca', dir: -1 }),
   vsTeamFilter: jarr<string>('fm27ms_vs_team_filter', ['first']),
   vsSorts: jobj<Record<string, unknown>>('fm27ms_vs_sorts', {}),
   vsColCfg: jread<unknown>('fm27ms_vs_cols', null),
   vsColW: jobj<Record<string, number>>('fm27ms_vs_colw', {}),
-  vsLayout: sread('fm27ms_vs_layout', 'stack') === 'side' ? 'side' : 'stack',
+  // The previous default was persisted as "stack" even without a user choice.
+  vsLayout: sread('fm27ms_vs_layout_v2', 'side') === 'stack' ? 'stack' : 'side',
   bestXiFormation: sread('fm27ms_xi_formation', '4-3-3'),
   xiCustomFormations: jobj<Record<string, any[]>>('fm27ms_xi_custom_formations', {}),
 
@@ -365,7 +401,7 @@ function sortValue(p: any, key: string): number | string | null {
     case 'name':
       return p.name || '';
     case 'age':
-      return p.birthYear ? state.refYear - p.birthYear - ((p.birthDoy || 0) > state.refDoy ? 1 : 0) : p.age ?? null;
+      return p._domain?.age ?? (p.birthYear ? state.refYear - p.birthYear - ((p.birthDoy || 0) > state.refDoy ? 1 : 0) : p.age ?? null);
     case 'ca':
     case 'pa':
     case 'value':
@@ -398,13 +434,14 @@ function sortValue(p: any, key: string): number | string | null {
     case 'fee':
       return p.fee ?? null;
     default:
-      return null;
+      return p[key] ?? null;
   }
 }
 
 /** Write the shortlist set to localStorage. */
 export function saveShortlist(): void {
   swrite('fm27ms_shortlist', [...state.shortlist]);
+  if (state.mode === 'shortlist' || state.filters.shortlistOnly) applyFilters();
 }
 
 /** Restore the active player/staff filter set to its initial values. */
@@ -424,6 +461,7 @@ export function persist(): void {
   swriteRaw('fm27ms_xi_formation', state.bestXiFormation);
   swrite('fm27ms_xi_custom_formations', state.xiCustomFormations);
   swrite('fm27ms_an_team_filter', [...state.anTeamFilter]);
+  swriteRaw('fm27ms_an_gender', state.anGender);
   swrite('fm27ms_an_prof_threshold', state.anProfThreshold);
   swrite('fm27ms_an_card_sort', state.anCardSort);
   swrite('fm27ms_vs_team_filter', [...state.vsTeamFilter]);
@@ -431,7 +469,7 @@ export function persist(): void {
   swrite('fm27ms_vs_sorts', state.vsSorts);
   swrite('fm27ms_vs_cols', state.vsColCfg);
   swrite('fm27ms_vs_colw', state.vsColW);
-  swriteRaw('fm27ms_vs_layout', state.vsLayout);
+  swriteRaw('fm27ms_vs_layout_v2', state.vsLayout);
   swriteRaw('fm27ms_histperiod', state.histPeriod);
 }
 
@@ -444,6 +482,7 @@ watch(
     state.bestXiFormation,
     JSON.stringify(state.xiCustomFormations),
     [...state.anTeamFilter].join(','),
+    state.anGender,
     state.anProfThreshold,
     JSON.stringify(state.anCardSort),
     [...state.vsTeamFilter].join(','),
@@ -459,53 +498,55 @@ watch(
 
 /** Filter and sort the active row set. No DOM access: views render `state.filtered`. */
 export function applyFilters(): void {
+  if (window.api?.host !== 'wails') {
+    applyFiltersNow();
+    return;
+  }
+  if (domainFilterScheduled) return;
+  domainFilterScheduled = true;
+  queueMicrotask(() => {
+    domainFilterScheduled = false;
+    if (state.dataReady && FILTER_TAB_MODES.has(state.mode)) applyFiltersNow();
+  });
+}
+
+const listCache = new WeakMap<any[], Map<string, { key: string; sort: string; matched: any[]; rows: any[] }>>();
+function applyFiltersNow(): void {
   const isStaff = state.mode === 'staff';
   const isShortlist = state.mode === 'shortlist';
   const isMyPlayer = state.mode === 'myplayer';
-  if (window.api?.host === 'wails') {
-    if (!state.dataReady || !window.api.applyDomainFilters) {
-      state.filtered = [];
-      return;
-    }
-    const revision = ++domainFilterRevision;
-    const hist = state.hist ? toRaw(state.hist) : null;
-    const hasHistory = !!hist && hist.dates.length >= 2 && hist.map.size > 0;
-    const historyEnabled = !isStaff && !state.hideCapa && hasHistory;
-    const request = {
-      mode: state.mode,
-      filters: JSON.parse(JSON.stringify(toRaw(state.filters))),
-      shortlist: [...state.shortlist],
-      interestTrials: Object.fromEntries(state.interestTrials),
-      interestKind: state.interestKind,
-      hideCapa: state.hideCapa,
-      history: {
-        enabled: historyEnabled,
-        map: hasHistory ? Object.fromEntries(hist!.map) : {},
-        refIdx: hist?.refIdx ?? -1,
-      },
-      metaViewPos: state.metaViewPos,
-      myPlayerTeamFilter: [...state.myPlayerTeamFilter],
-      sortKey: state.sortKey,
-      sortDir: state.sortDir,
-    };
-    void window.api.applyDomainFilters(request).then((ids) => {
-      if (revision !== domainFilterRevision || !Array.isArray(ids)) return;
-      const rows = toRaw(isStaff ? state.staff : state.players) as any[];
-      const byId = new Map(rows.map((player) => [String(player.id), player]));
-      state.filtered = markRaw(ids
-        .map((id) => byId.get(String(id)))
-        .filter((player): player is any => !!player));
-      persistFilterTab();
-    }).catch(() => {
-      if (revision !== domainFilterRevision) return;
-      state.filtered = [];
-    });
-    return;
-  }
   // Read the array and the filter fields once, off the reactive proxies: each
   // proxied read inside a 20k-row loop costs far more than the comparison itself.
   const rows = toRaw(isStaff ? state.staff : state.players) as any[];
   const f = toRaw(state.filters);
+  const { meta } = state;
+  const shortlist = toRaw(state.shortlist);
+  const cacheable = window.api?.host === 'wails' && !state.interestTrials.size;
+  const cacheKey = cacheable ? JSON.stringify([
+    f, state.metaViewPos, metaRevision, state.genderPreference,
+    state.hideCapa, state.histPeriod, state.myPlayerTeamFilter, meta.myClub, meta.myClubId,
+    meta.myClubGender, (isShortlist || f.shortlistOnly) ? [...shortlist] : null,
+  ]) : '';
+  const sort = `${state.sortKey}:${state.sortDir}`;
+  const cached = cacheable ? listCache.get(rows)?.get(state.mode) : undefined;
+  if (cached?.key === cacheKey && cached.sort === sort) {
+    state.filtered = cached.rows;
+    persistFilterTab();
+    return;
+  }
+  const matched = cached?.key === cacheKey ? cached.matched : filterRows(rows, f, isStaff, isShortlist, isMyPlayer);
+  const out = sortRows(matched);
+  state.filtered = markRaw(out);
+  if (cacheable) {
+    if (!listCache.has(rows)) listCache.set(rows, new Map());
+    listCache.get(rows)!.set(state.mode, { key: cacheKey, sort, matched, rows: out });
+  }
+  persistFilterTab();
+}
+
+function filterRows(rows: any[], f: FilterState, isStaff: boolean, isShortlist: boolean, isMyPlayer: boolean): any[] {
+  const { refYear, refDoy, meta } = state;
+  const shortlist = toRaw(state.shortlist);
   const q = fold(f.search.trim());
   const nat = fold(f.nat.trim());
   const div = fold(f.div.trim());
@@ -525,36 +566,61 @@ export function applyFilters(): void {
     (Array.isArray(state.myPlayerTeamFilter) ? state.myPlayerTeamFilter : ['first'])
       .filter((group) => group === 'first' || group === 'res' || group === 'youth'),
   );
-  const ownRows = isMyPlayer
+  const ownRows = myClubOnly
     ? rows.filter((p) => {
+        if (meta.myClubGender != null && Number(p.gender || 0) !== Number(meta.myClubGender)) return false;
         const ids = [p.clubId, p.ownerClubId]
           .map(Number)
           .filter((id) => Number.isSafeInteger(id) && id > 0);
         if (myClubId > 0 && ids.length) return ids.includes(myClubId);
-        const wanted = fold(state.meta.myClub || '');
-        return !!wanted && (foldedClub(p) === wanted || foldedOwner(p) === wanted);
+        return !!myClub && (foldedClub(p) === myClub || foldedOwner(p) === myClub);
       })
-    : [];
-  const hasKnownMyPlayerTeam = ownRows.some((p) => teamGroup(p) !== null);
+    : rows;
+  const hasKnownMyPlayerTeam = isMyPlayer && ownRows.some((p) => squadTeamGroup(p, meta) !== null);
   const contractMax = f.contract === 'exp6' ? 6 : f.contract === 'exp12' ? 12 : 0;
   const selectedInterest = !isStaff && state.interestTrials.size && interestLevels.includes(f.gameInterest)
     ? f.gameInterest : '';
+  const gender = !isStaff
+    ? f.gender || (state.genderPreference === 'men' ? 'm' : state.genderPreference === 'women' ? 'v' : '')
+    : '';
+  const inRange = (value: unknown, minimum: unknown, maximum: unknown): boolean => {
+    if (minimum == null && maximum == null) return true;
+    if (value == null) return false;
+    const number = Number(value);
+    return Number.isFinite(number) &&
+      (minimum == null || number >= Number(minimum)) &&
+      (maximum == null || number <= Number(maximum));
+  };
+  const attributeValue = (player: any, key: string): unknown =>
+    player.attrs?.[key] ?? player[key ? key[0].toLowerCase() + key.slice(1) : key];
 
-  let out = rows.filter((p: any) => {
+  return ownRows.filter((p: any) => {
     const name = typeof p.name === 'string' ? p.name.trim() : '';
     if (!name || name === '?') return false;
-    if (!isStaff && (f.shortlistOnly || isShortlist) && !state.shortlist.has(p.id)) return false;
+    if (!isStaff && (f.shortlistOnly || isShortlist) && !shortlist.has(p.id)) return false;
     if (developmentEnabled && f.newOnly) {
       const historyPoint = state.hist?.map?.get(Number(p.id));
       if (!(historyPoint?.[4] != null && historyPoint[4] > (state.hist?.refIdx ?? -1))) return false;
     }
     if (q && !foldedSearch(p).includes(q)) return false;
-    const age = p.birthYear
-      ? state.refYear - p.birthYear - ((p.birthDoy || 0) > state.refDoy ? 1 : 0)
-      : p.age;
+    const age = p._domain?.age ?? (p.birthYear
+      ? refYear - p.birthYear - ((p.birthDoy || 0) > refDoy ? 1 : 0)
+      : p.age);
     if (age != null && (age < f.ageMin || age > f.ageMax)) return false;
     if ((p.ca ?? 0) < f.caMin || (p.ca ?? 0) > f.caMax) return false;
     if ((p.pa ?? 0) < f.paMin || (p.pa ?? 0) > f.paMax) return false;
+    if (!isStaff && !inRange(p.height, f.heightMin > 0 ? f.heightMin : null, f.heightMax < 999 ? f.heightMax : null)) return false;
+    if (!isStaff && f.foot) {
+      const foot = String(p.foot ?? '').trim().toLowerCase();
+      if (f.foot === 'both' ? !['both', 'beide'].includes(foot) :
+        f.foot === 'left' ? !['left', 'links', 'both', 'beide'].includes(foot) :
+        !['right', 'rechts', 'both', 'beide'].includes(foot)) return false;
+    }
+    if (!isStaff && !inRange(p.value, f.valueMin, f.valueMax)) return false;
+    if (!isStaff && !inRange(p.fee, f.feeMin, f.feeMax)) return false;
+    if (!inRange(p.wage, f.wageMin, f.wageMax)) return false;
+    if (!isStaff && f.advF.some((criterion) =>
+      !inRange(attributeValue(p, criterion.k), criterion.min, criterion.max))) return false;
     if (wantMeta) {
       const s = metaScore(p);
       if (s == null || s < f.metaMin || s > f.metaMax) return false;
@@ -571,10 +637,14 @@ export function applyFilters(): void {
     if (div && !foldedDiv(p).includes(div)) return false;
     if (f.freeOnly && !isFree(p)) return false;
     if (f.listedOnly && !p.listed && !p.loanListed) return false;
+    if (f.setForReleaseOnly && !p.setForRelease) return false;
+    if (f.notForSaleOnly && !p.notForSale) return false;
+    if (!isStaff && f.loanStatus === 'loan' && !isOnLoan(p)) return false;
+    if (!isStaff && f.loanStatus === 'notLoan' && isOnLoan(p)) return false;
     if (selectedInterest && trialLabel(state.interestTrials.get(p.id)?.[state.interestKind]) !== selectedInterest) return false;
     if (f.euOnly && !isEu(p)) return false;
-    if (f.gender === 'm' && p.gender === 1) return false;
-    if (f.gender === 'v' && p.gender !== 1) return false;
+    if (gender === 'm' && p.gender === 1) return false;
+    if (gender === 'v' && p.gender !== 1) return false;
     if (f.transferStatus === 'sale' && !p.listed) return false;
     if (f.transferStatus === 'loan' && !p.loanListed) return false;
     if (f.transferStatus === 'any' && !p.listed && !p.loanListed) return false;
@@ -585,18 +655,8 @@ export function applyFilters(): void {
     }
     if (isStaff && f.staffRole && !staffRoleKeys(p).includes(f.staffRole)) return false;
     if (isStaff && f.recruitableOnly && !isRecruitableStaff(p)) return false;
-    if (myClubOnly) {
-      const ids = [p.clubId, p.ownerClubId]
-        .map(Number)
-        .filter((id) => Number.isSafeInteger(id) && id > 0);
-      if (myClubId > 0 && ids.length) {
-        if (!ids.includes(myClubId)) return false;
-      } else if (!myClub || (foldedClub(p) !== myClub && foldedOwner(p) !== myClub)) {
-        return false;
-      }
-    }
     if (isMyPlayer) {
-      const group = teamGroup(p);
+      const group = squadTeamGroup(p, meta);
       // Some older FM27 dumps do not expose teamType at all. If no own-club
       // row has usable team data, keep those rows in the default First team
       // view instead of rendering an empty tab.
@@ -614,9 +674,33 @@ export function applyFilters(): void {
     return true;
   });
 
+}
+
+function sortRows(out: any[]): any[] {
   if (state.sortKey !== 'sl') {
     const key = state.sortKey;
     const dir = state.sortDir;
+    // CA and PA have few distinct values. Keep ties in snapshot order and
+    // sort only the distinct scores, including negative potential ratings.
+    if (key === 'ca' || key === 'pa') {
+      const groups = new Map<number, any[]>();
+      const missing: any[] = [];
+      for (const row of out) {
+        const score = row[key];
+        if (score == null) {
+          missing.push(row);
+          continue;
+        }
+        const group = groups.get(score);
+        if (group) group.push(row);
+        else groups.set(score, [row]);
+      }
+      const sorted: any[] = [];
+      for (const score of [...groups.keys()].sort((a, b) => (a - b) * dir)) {
+        for (const row of groups.get(score)!) sorted.push(row);
+      }
+      return sorted.concat(missing);
+    }
     const keys = out.map((p) => sortValue(p, key));
     const idx = out.map((_: any, i: number) => i);
     idx.sort((a, b) => {
@@ -630,10 +714,7 @@ export function applyFilters(): void {
     });
     out = idx.map((i) => out[i]);
   }
-  // The records are immutable from Vue's point of view. Keeping the result
-  // array raw avoids recursively proxying every player each time filters run.
-  state.filtered = markRaw(out);
-  persistFilterTab();
+  return out;
 }
 
 watch(
@@ -643,12 +724,14 @@ watch(
     // Club, analysis, Best XI, profile and settings do not use the player
     // result set. Avoid scanning/sorting every player just because the user
     // changed to one of those tabs.
+    state.filtersLoading = false;
     if (!FILTER_TAB_MODES.has(mode)) return;
 
     restoreFilterTab(mode);
     if (mode !== 'staff') {
+      const previousHistory = state.hist;
       void loadHistory().then(() => {
-        if (state.mode === mode) applyFilters();
+        if (state.mode === mode && state.hist !== previousHistory) applyFilters();
       });
     }
     applyFilters();
@@ -679,18 +762,37 @@ export function resetData(): void {
 }
 
 /** Load the history baseline used by the Growth / Value-before columns. Never throws. */
-export async function loadHistory(): Promise<void> {
+let historyLoad: {
+  manager: string; period: string; players: any[]; promise: Promise<void>;
+} | null = null;
+
+export function loadHistory(): Promise<void> {
+  const manager = state.meta.manager || '';
+  const period = state.histPeriod;
+  const players = toRaw(state.players);
+  if (historyLoad && historyLoad.manager === manager && historyLoad.period === period && historyLoad.players === players) {
+    return historyLoad.promise;
+  }
+  const current = () => (state.meta.manager || '') === manager &&
+    state.histPeriod === period && toRaw(state.players) === players;
+  const promise = loadHistoryInternal(current);
+  historyLoad = { manager, period, players, promise };
+  return promise;
+}
+
+async function loadHistoryInternal(current: () => boolean): Promise<void> {
   if (!window.api?.historyDeltas || !state.meta.manager) {
     state.hist = null;
-    await syncDomainHistory();
+    await syncDomainHistory(current);
     return;
   }
   try {
     const manager = state.meta.manager || 'default';
     const { dates } = await window.api.historyDeltas(manager);
+    if (!current()) return;
     if (!Array.isArray(dates) || dates.length < 2) {
       state.hist = { map: new Map(), dates: dates || [], refIdx: 0 };
-      await syncDomainHistory();
+      await syncDomainHistory(current);
       return;
     }
     let ref = dates[0];
@@ -705,30 +807,40 @@ export async function loadHistory(): Promise<void> {
       ref = dates.find((date) => date >= targetText) || dates[0];
     }
     const { p } = await window.api.historyDeltas(manager, ref);
+    if (!current()) return;
     const map = new Map<number, [number | null, number | null, number | null, number | null, number | null]>(
       Object.entries(p || {}).map(([uid, v]) => [Number(uid), v as any]),
     );
     state.hist = { map, dates, refIdx: Math.max(0, dates.indexOf(ref)) };
-    await syncDomainHistory();
+    await syncDomainHistory(current);
   } catch {
+    if (!current()) return;
     state.hist = null;
-    await syncDomainHistory();
+    await syncDomainHistory(current);
   }
 }
 
-async function syncDomainHistory(): Promise<void> {
+let historySync: Promise<void> = Promise.resolve();
+async function syncDomainHistory(current: () => boolean): Promise<void> {
   if (window.api?.host !== 'wails' || !window.api.setDomainHistory) return;
   const hist = state.hist ? toRaw(state.hist) : null;
   const enabled = !!hist && hist.dates.length >= 2 && hist.map.size > 0;
-  try {
-    const updates = await window.api.setDomainHistory({
-      enabled,
-      map: enabled ? Object.fromEntries(hist!.map) : {},
-    });
-    applyDomainResults(updates);
-  } catch {
-    // History is optional; a failed baseline must not block list rendering.
-  }
+  historySync = historySync.then(async () => {
+    if (!current()) return;
+    try {
+      const updates = await window.api.setDomainHistory!({
+        enabled,
+        map: enabled ? Object.fromEntries(hist!.map) : {},
+      });
+      if (current()) {
+        applyDomainResults(updates);
+        listCache.delete(toRaw(state.players));
+      }
+    } catch {
+      // History is optional; a failed baseline must not block list rendering.
+    }
+  });
+  await historySync;
 }
 
 let activeLoad: Promise<boolean> | null = null;
@@ -825,16 +937,21 @@ function loadDumpInternal(recordHistory: boolean): Promise<boolean> {
       state.interestTrials.clear();
       state.players = markRaw(visiblePlayers);
       state.staff = markRaw(Array.isArray(adapted.staff) ? adapted.staff : []);
+      rowsById(state.allPlayers);
+      rowsById(state.staff);
       state.clubs = markRaw(Array.isArray(adapted.clubs) ? adapted.clubs : []);
       state.meta = markRaw(adapted.meta || {});
+      state.hist = null;
+      state.filtered = [];
       state.shortlist = new Set([...saved].filter((id) => known.has(id)));
       saveShortlist();
       state.bulkSelected = new Set<number>();
       state.selected = null;
 
+      let historyRecorded: Promise<unknown> = Promise.resolve();
       if (recordHistory) {
         try {
-          void window.api.historyAdd(state.meta.manager, state.meta.gameDate, state.players).catch(() => {
+          historyRecorded = window.api.historyAdd(state.meta.manager, state.meta.gameDate, state.players).catch(() => {
             // A failed history snapshot must not invalidate the loaded dump.
           });
         } catch {
@@ -858,8 +975,11 @@ function loadDumpInternal(recordHistory: boolean): Promise<boolean> {
       settled = true;
       const mgr = state.meta.manager;
       applyFilters();
-      void loadHistory().then(() => {
-        if (state.meta.manager === mgr) applyFilters();
+      void historyRecorded.then(async () => {
+        if (state.meta.manager !== mgr || toRaw(state.players) !== visiblePlayers) return;
+        if (recordHistory) historyLoad = null;
+        await loadHistory();
+        if (state.meta.manager === mgr && toRaw(state.players) === visiblePlayers) applyFilters();
       });
       cleanup();
       settle(true);
@@ -956,9 +1076,9 @@ export async function loadGameShortlist(): Promise<number> {
   // shortlisted. Rebuild the visible player array so imported game IDs appear
   // immediately, without requiring another full memory scan.
   if (state.allPlayers.length) {
-    state.players = state.allPlayers.filter(
+    state.players = markRaw(state.allPlayers.filter(
       (p) => p.club || p.worldRep !== 0xffff || merged.has(Number(p.id)),
-    );
+    ));
   }
   saveShortlist();
   applyFilters();

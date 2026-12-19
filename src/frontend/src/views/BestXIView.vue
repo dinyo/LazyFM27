@@ -3,16 +3,19 @@ import UiButton from '../components/ui/UiButton.vue';
 import UiInput from '../components/ui/UiInput.vue';
 import UiIcon from '../components/ui/UiIcon.vue';
 import { computed, onMounted, ref, watch } from 'vue';
-import { Select } from '@vase-ui/vue/select';
+import { activeWatch } from '../lib/activeWatch';
 import TeamGroupFilters from '../components/analysis/TeamGroupFilters.vue';
+import TacticSelect from '../components/analysis/TacticSelect.vue';
 import Pitch from '../components/analysis/Pitch.vue';
 import RemainingPlayers from '../components/analysis/RemainingPlayers.vue';
+import PlayerPreview from '../components/PlayerPreview.vue';
+import { myClubPlayers } from '../lib/my-player';
 import { notify } from '../components/analysis/ToastHost.vue';
-import { state } from '../stores/state';
+import { rowsById, state } from '../stores/state';
 import {
-  XI_FORMATIONS, XI_FORMATION_ALIASES, XI_SELECTABLE_KEYS,
+  XI_FORMATIONS, XI_FORMATION_ALIASES,
   autoDetectBestFormation, averageScore, findOptimalLineup, fmtMeta,
-  indexPositionScores, isValidFormation, matchesTeamFilter, selectedTeamGroups, slotFmPositions,
+  indexPositionScores, isValidFormation, selectedTeamGroups, slotFmPositions,
   type LineupResult, type Player, type RemainingGroup, type ScoreIndex, type Slot,
 } from '../lib/bestxi';
 import { metricValueColorClass } from '../lib/rankings';
@@ -84,12 +87,21 @@ const renameValue = ref('');
 const renameError = ref('');
 const tacticError = ref('');
 const selectedTacticKeys = ref<string[]>([]);
-const formationOptions = computed(() => [...new Set([...XI_SELECTABLE_KEYS, ...Object.keys(state.xiCustomFormations)])]);
 
 const formationKey = computed({
   get: () => (XI_FORMATIONS[state.bestXiFormation] || state.xiCustomFormations[state.bestXiFormation] ? state.bestXiFormation : '4-3-3 DM Wide'),
   set: (value: string) => { state.bestXiFormation = value; },
 });
+const xiGenderOverride = ref<'men' | 'women' | null>(null);
+const xiGender = computed<'men' | 'women'>({
+  get: () => state.genderPreference === 'men'
+    ? 'men'
+    : state.genderPreference === 'women'
+      ? 'women'
+      : xiGenderOverride.value || (Number(state.meta?.myClubGender) === 1 ? 'women' : 'men'),
+  set: (value) => { xiGenderOverride.value = value; },
+});
+const xiGenderCode = computed(() => xiGender.value === 'women' ? 1 : 0);
 const formation = computed<Slot[]>(() => {
   const custom = state.xiCustomFormations[formationKey.value];
   return isValidFormation(custom)
@@ -140,22 +152,20 @@ const useGoBestXi = computed(() => {
   return window.api?.host === 'wails';
 });
 const playersById = computed(() =>
-  new Map((state.players || []).map((player) => [String(player.id), player])),
+  rowsById(state.players),
 );
 function playersForIds(ids: unknown): Player[] {
   if (!Array.isArray(ids)) return [];
   return ids
     .map((id: number | string) => playersById.value.get(String(id)))
-    .filter((player: Player | undefined): player is Player => !!player);
+    .filter((player: Player | undefined): player is Player =>
+      !!player && Number(player.gender || 0) === xiGenderCode.value);
 }
 const fullSquad = computed<Player[]>(() => {
   if (useGoBestXi.value) {
     return playersForIds(goBestXi.value?.squadIds);
   }
-  return (state.players || []).filter(
-    (player) => String(player.club || '').toLowerCase() === myClub.value &&
-      matchesTeamFilter(player, groups.value),
-  );
+  return myClubPlayers(state.players || [], state.meta, [...groups.value], xiGenderCode.value);
 });
 const squad = computed<Player[]>(() => useGoBestXi.value
   ? playersForIds(goBestXi.value?.activeSquadIds)
@@ -264,11 +274,12 @@ const paRemainingPlayers = computed(() =>
     : playersRemaining(paResult.value),
 );
 
-watch(
+activeWatch(watch(
   () => ({
     ids: allPlayerIds.value,
     ready: state.dataReady,
     club: myClub.value,
+    gender: xiGenderCode.value,
     groups: [...groups.value],
     ignoredIds: ignoredIds.value,
     formation: formation.value,
@@ -285,6 +296,7 @@ watch(
       const result = await window.api.calculateBestXI({
         ids: request.ids,
         club: request.club,
+        gender: request.gender,
         groups: request.groups,
         ignoredIds: request.ignoredIds,
         formation: request.formation,
@@ -298,7 +310,7 @@ watch(
     }
   },
   { deep: true, immediate: true },
-);
+));
 
 async function autoFormation(): Promise<void> {
   if (!myClub.value) {
@@ -317,6 +329,7 @@ async function autoFormation(): Promise<void> {
       const result = await window.api.calculateBestXI({
         ids: allPlayerIds.value,
         club: myClub.value,
+        gender: xiGenderCode.value,
         groups: [...groups.value],
         ignoredIds: ignoredIds.value,
         threshold: threshold.value,
@@ -348,8 +361,10 @@ async function autoFormation(): Promise<void> {
 }
 
 function openPlayer(player: Player): void {
-  (window as unknown as { showDetail?: (p: Player) => void }).showDetail?.(player);
+  state.selected = player;
 }
+
+const remainingPositions = computed(() => [...new Set(formation.value.flatMap(slotFmPositions))]);
 
 function tacticKeyForSlot(slot: Slot): string | null {
   const position = slotFmPositions(slot)[0];
@@ -474,7 +489,8 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="min-w-0 space-y-4">
+  <div class="flex h-full min-h-0 min-w-0 gap-3">
+  <div class="min-h-0 min-w-0 flex-1 space-y-4 overflow-y-auto pr-2">
     <header class="flex flex-wrap items-center justify-between gap-3">
       <div class="flex flex-wrap items-center gap-2">
         <h1 class="text-lg font-semibold text-slate-100">Best XI</h1>
@@ -487,24 +503,7 @@ onMounted(() => {
           <UiInput v-model.number="state.xiProfThreshold" type="number" min="1" max="20" step="1"
                  class="w-14 rounded border border-slate-600 bg-slate-800 px-2 py-1 text-right text-slate-100" />
         </label>
-        <Select.Root v-model="formationKey">
-           <Select.Trigger class="inline-flex items-center gap-2 rounded-md border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:border-emerald-400">
-            <Select.Value />
-            <Select.Icon><UiIcon name="chevron-down" /></Select.Icon>
-          </Select.Trigger>
-          <Select.Portal>
-            <Select.Positioner>
-               <Select.Popup class="z-50 max-h-80 overflow-auto rounded-md border border-slate-700 bg-slate-900 p-1 shadow-xl">
-                <Select.List>
-                  <Select.Item v-for="key in formationOptions" :key="key" :value="key"
-                                 class="cursor-pointer rounded px-2 py-1.5 text-xs text-slate-200 data-highlighted:bg-emerald-400 data-highlighted:text-slate-950">
-                    <Select.ItemText>{{ key }}</Select.ItemText>
-                  </Select.Item>
-                </Select.List>
-              </Select.Popup>
-            </Select.Positioner>
-          </Select.Portal>
-        </Select.Root>
+        <TacticSelect v-model="formationKey" aria-label="Best XI tactic" />
         <UiButton type="button" class="rounded-md bg-emerald-400 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:brightness-110"
                 @click="openTacticBuilder"><UiIcon name="plus" /> Add tactic</UiButton>
         <template v-if="isCustomFormation">
@@ -545,9 +544,11 @@ onMounted(() => {
        <div class="mx-auto max-w-3xl space-y-4 rounded-lg border border-emerald-100/20 bg-emerald-950 p-5">
         <div v-for="(row, rowIndex) in TACTIC_ROWS" :key="rowIndex" class="grid grid-cols-5 gap-3">
           <template v-for="(cell, cellIndex) in row" :key="cell?.key || `${rowIndex}-${cellIndex}`">
-             <UiButton v-if="cell" type="button"
-                     class="min-h-10 rounded-lg border-2 border-dashed border-slate-600 bg-slate-950/35 p-1 text-xs font-bold leading-tight text-slate-300 transition hover:-translate-y-px hover:border-emerald-300"
-                     :class="selectedTacticKeys.includes(cell.key) ? 'border-solid border-emerald-300 bg-emerald-400 text-slate-950 shadow-md' : ''"
+              <UiButton v-if="cell" type="button"
+                      class="min-h-10 rounded-lg border-2 p-1 text-xs font-bold leading-tight transition hover:-translate-y-px"
+                      :class="selectedTacticKeys.includes(cell.key)
+                        ? '!border-solid !border-emerald-300 !bg-emerald-400 !text-slate-950 shadow-md hover:!border-emerald-200'
+                        : '!border-dashed !border-slate-500 !bg-slate-950/35 !text-slate-300 hover:!border-slate-400'"
                      :aria-pressed="selectedTacticKeys.includes(cell.key)"
                      @click="toggleTacticPosition(cell.key)">{{ selectedTacticKeys.includes(cell.key) ? '✓ ' : '' }}{{ cell.label }}</UiButton>
              <span v-else class="min-h-10"></span>
@@ -563,26 +564,40 @@ onMounted(() => {
       </div>
     </section>
 
-      <div class="rounded-lg border border-slate-700 bg-slate-900 px-4 py-2.5">
-      <TeamGroupFilters v-model="state.xiTeamFilter" label="Teams" />
-    </div>
+      <div class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-700 bg-slate-900 px-4 py-2.5">
+        <TeamGroupFilters v-model="state.xiTeamFilter" label="Teams" />
+        <fieldset v-if="state.genderPreference === 'both'" class="flex items-center gap-3 text-xs text-slate-300" aria-label="Best XI gender">
+          <legend class="sr-only">Best XI gender</legend>
+          <span class="text-slate-400">Gender</span>
+          <label class="inline-flex items-center gap-1.5">
+            <input v-model="xiGender" type="radio" value="men" class="accent-emerald-400" />
+            Men
+          </label>
+          <label class="inline-flex items-center gap-1.5">
+            <input v-model="xiGender" type="radio" value="women" class="accent-emerald-400" />
+            Women
+          </label>
+        </fieldset>
+        <span v-else class="text-xs text-slate-400">Squad: {{ xiGender === 'women' ? 'Women' : 'Men' }}</span>
+      </div>
 
      <div v-if="!myClub" class="rounded-lg border border-dashed border-slate-700 px-4 py-10 text-center text-sm text-slate-400">
       Set your club in Settings to build a Best XI.
     </div>
 
-      <div v-else class="grid w-full min-w-0 grid-cols-4 gap-2">
+       <div v-else class="w-full min-w-0 overflow-x-auto pb-2">
+        <div class="grid min-w-[1160px] grid-cols-4 gap-3">
        <section class="flex h-[650px] min-w-0 flex-col gap-2 overflow-hidden rounded-lg border border-slate-700 bg-slate-900 p-2">
          <h2 class="border-b border-slate-700 px-2 py-2 text-sm font-bold text-amber-300">Meta</h2>
           <Pitch class="min-h-0 flex-1" :lineup="metaResult.lineup" title="Best XI" score-key="meta" @ignore="ignore" @select="openPlayer" />
-         <div class="flex min-h-8 items-center justify-between gap-2 rounded-md border border-slate-600 bg-slate-950 px-2 py-1 text-xs text-slate-400">
-          <span>Average XI meta score:</span>
-           <strong :class="metricValueColorClass('meta', metaResult.average)">{{ fmtMeta(metaResult.average) }}</strong>
-        </div>
-      </section>
+          <div class="flex min-h-8 items-center justify-between gap-2 rounded-md border border-slate-600 bg-slate-950 px-2 py-1 text-xs text-slate-400">
+           <span>Average XI meta score:</span>
+            <strong :class="metricValueColorClass('meta', metaResult.average)">{{ fmtMeta(metaResult.average) }}</strong>
+         </div>
+       </section>
 
        <RemainingPlayers class="flex h-[650px] min-w-0 flex-col overflow-hidden rounded-lg border border-slate-700 bg-slate-900"
-                        :players="metaRemainingPlayers" :scores="metaIndex" :threshold="threshold"
+                         :players="metaRemainingPlayers" :scores="metaIndex" :threshold="threshold" :positions="remainingPositions"
                          label="Remaining players · Meta" score-label="Meta" score-key="meta"
                         @ignore="ignore" @select="openPlayer" />
 
@@ -595,11 +610,12 @@ onMounted(() => {
         </div>
       </section>
 
-       <RemainingPlayers class="flex h-[650px] min-w-0 flex-col overflow-hidden rounded-lg border border-slate-700 bg-slate-900"
-                        :players="paRemainingPlayers" :scores="paIndex" :threshold="threshold"
-                         label="Remaining players · PA meta" score-label="PA meta" score-key="metapa"
-                        @ignore="ignore" @select="openPlayer" />
-    </div>
+        <RemainingPlayers class="flex h-[650px] min-w-0 flex-col overflow-hidden rounded-lg border border-slate-700 bg-slate-900"
+                          :players="paRemainingPlayers" :scores="paIndex" :threshold="threshold" :positions="remainingPositions"
+                          label="Remaining players · PA meta" score-label="PA meta" score-key="metapa"
+                         @ignore="ignore" @select="openPlayer" />
+        </div>
+      </div>
 
        <div v-if="goBestXiError" class="rounded border border-rose-800 bg-rose-950/40 px-3 py-2 text-xs text-rose-300">
          Go could not calculate Best XI. Change the selection or reload the snapshot to retry.
@@ -623,5 +639,7 @@ onMounted(() => {
         </div>
       </div>
     </section>
+  </div>
+  <PlayerPreview v-if="state.mode === 'bestxi' && state.selected" :player="state.selected" @close="state.selected = null" />
   </div>
 </template>

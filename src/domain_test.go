@@ -242,6 +242,100 @@ func TestApplyDomainFiltersFiltersAndSortsInGo(t *testing.T) {
 	}
 }
 
+func TestApplyDomainFiltersSupportsAdvancedRangesAttributesAndGender(t *testing.T) {
+	app := &App{domainSnapshot: object{
+		"meta": object{},
+		"players": []any{
+			object{
+				"id": 1, "name": "Male prospect", "gender": 0, "club": "Town",
+				"height": 180.0, "foot": "Left", "value": 1_000_000.0,
+				"ambition": 10.0,
+				"attrs": object{"Acceleration": 15.0},
+				"_domain": object{"age": 19.0, "free": false, "eu": true},
+			},
+			object{
+				"id": 2, "name": "Female prospect", "gender": 1, "club": "Town",
+				"height": 190.0, "foot": "Right", "value": 2_000_000.0,
+				"ambition": 18.0,
+				"attrs": object{"Acceleration": 19.0},
+				"_domain": object{"age": 20.0, "free": false, "eu": true},
+			},
+		},
+		"staff": []any{},
+	}}
+	request := object{
+		"mode": "players",
+		"filters": object{
+			"ageMin": 0, "ageMax": 99, "caMin": 0, "caMax": 999,
+			"paMin": 0, "paMax": 999, "metaMin": 0, "metaMax": 99,
+			"metaPaMin": 0, "metaPaMax": 99,
+			"heightMin": 185, "heightMax": 200, "foot": "right",
+			"valueMin": 1_500_000.0,
+			"advF": []any{
+				object{"k": "Acceleration", "min": 18.0, "max": nil},
+				object{"k": "Ambition", "min": 15.0, "max": 20.0},
+			},
+		},
+		"genderPreference": "men",
+		"sortKey": "name", "sortDir": 1,
+		"shortlist": []any{}, "history": object{"enabled": false, "map": object{}},
+	}
+	ids, err := app.ApplyDomainFilters(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ids) != 0 {
+		t.Fatalf("gender preference filtered rows = %v, want none", ids)
+	}
+
+	asObject(request["filters"])["gender"] = "v"
+	ids, err = app.ApplyDomainFilters(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ids) != 1 || ids[0] != 2 {
+		t.Fatalf("advanced-filter result = %v, want [2]", ids)
+	}
+}
+
+func TestApplyDomainFiltersSupportsLoanStatus(t *testing.T) {
+	app := &App{domainSnapshot: object{
+		"meta": object{},
+		"players": []any{
+			object{"id": 1, "name": "Loaned", "club": "Borrowing FC", "ownerClub": "Parent FC"},
+			object{"id": 2, "name": "Not loaned", "club": "Parent FC", "ownerClub": "Parent FC"},
+			object{"id": 3, "name": "No parent", "club": "Parent FC"},
+		},
+		"staff": []any{},
+	}}
+	filters := object{
+		"ageMin": 0, "ageMax": 99, "caMin": 0, "caMax": 999,
+		"paMin": 0, "paMax": 999, "metaMin": 0, "metaMax": 99,
+		"metaPaMin": 0, "metaPaMax": 99, "loanStatus": "loan",
+	}
+	request := object{
+		"mode": "players",
+		"filters": filters,
+		"sortKey": "id", "sortDir": 1,
+		"shortlist": []any{}, "history": object{"enabled": false, "map": object{}},
+	}
+	ids, err := app.ApplyDomainFilters(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ids) != 1 || ids[0] != 1 {
+		t.Fatalf("loan-status filtered IDs = %v, want [1]", ids)
+	}
+	filters["loanStatus"] = "notLoan"
+	ids, err = app.ApplyDomainFilters(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ids) != 2 || ids[0] != 2 || ids[1] != 3 {
+		t.Fatalf("not-loan filtered IDs = %v, want [2 3]", ids)
+	}
+}
+
 func TestCalculateBestXIUsesGoScoresAndExcludesStartersFromRemaining(t *testing.T) {
 	app := &App{domainSnapshot: object{
 		"players": []any{
@@ -500,6 +594,31 @@ func TestCalculateSquadAnalysisFiltersClubInGo(t *testing.T) {
 	}
 }
 
+func TestCalculateSquadAnalysisFiltersBySelectedGender(t *testing.T) {
+	app := &App{domainSnapshot: object{
+		"meta": object{"myClub": "City", "myClubGender": 0},
+		"players": []any{
+			object{"id": 1, "name": "Men's player", "club": "City", "gender": 0, "teamType": 0,
+				"posArr": []any{"ST"}, "posProficiency": object{"ST": 20},
+				"_domain": object{"age": 20.0, "teamGroup": "first"}},
+			object{"id": 2, "name": "Women's player", "club": "City", "gender": 1, "teamType": 0,
+				"posArr": []any{"ST"}, "posProficiency": object{"ST": 20},
+				"_domain": object{"age": 21.0, "teamGroup": "first"}},
+		},
+	}}
+	result, err := app.CalculateSquadAnalysis(object{
+		"ids": []any{1, 2}, "club": "city", "gender": 1,
+		"groups": []any{"first"}, "positions": []any{"ST"}, "threshold": 15,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := asSlice(result["filteredIds"])
+	if len(ids) != 1 || ids[0] != 2 {
+		t.Fatalf("women's analysis rows = %v, want [2]", ids)
+	}
+}
+
 func TestFilterDomainClubsAppliesRangesInGo(t *testing.T) {
 	app := &App{domainSnapshot: object{
 		"clubs": []any{
@@ -512,6 +631,7 @@ func TestFilterDomainClubsAppliesRangesInGo(t *testing.T) {
 				"reputation": 120.0, "balance": 250.0, "wageBudget": 100.0, "remainingWage": 10.0,
 			},
 			object{"id": 3, "name": "Town FC", "nation": "England", "div": "Premier", "balance": 120.0},
+			object{"id": 4, "name": "Town abroad", "div": "Premier League - Spain"},
 		},
 	}}
 	keys, err := app.FilterDomainClubs(object{
@@ -538,6 +658,13 @@ func TestFilterDomainClubsAppliesRangesInGo(t *testing.T) {
 	}
 	if len(keys) != 2 || keys[0] != "id:2" || keys[1] != "id:1" {
 		t.Fatalf("sorted club keys = %v, want [id:2 id:1]", keys)
+	}
+	keys, err = app.FilterDomainClubs(object{"filters": object{"nation": "spain"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(keys) != 1 || keys[0] != "id:4" {
+		t.Fatalf("nation-filtered club keys = %v, want [id:4]", keys)
 	}
 }
 
@@ -571,6 +698,7 @@ func TestDomainClubFacetsReturnsSortedOptionsAndActiveLeagueCounts(t *testing.T)
 			object{"nation": "Wales", "div": "League B"},
 			object{"nation": "England", "league": "League A"},
 			object{"nation": "England", "div": "League B"},
+			object{"div": "Premier League - Spain"},
 		},
 		"players": []any{
 			object{"div": "League A"},
@@ -583,11 +711,11 @@ func TestDomainClubFacetsReturnsSortedOptionsAndActiveLeagueCounts(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := facets["nations"].([]string); len(got) != 2 || got[0] != "England" || got[1] != "Wales" {
-		t.Fatalf("nations = %v, want [England Wales]", got)
+	if got := facets["nations"].([]string); len(got) != 3 || got[0] != "England" || got[1] != "Spain" || got[2] != "Wales" {
+		t.Fatalf("nations = %v, want [England Spain Wales]", got)
 	}
-	if got := facets["divisions"].([]string); len(got) != 2 || got[0] != "League A" || got[1] != "League B" {
-		t.Fatalf("divisions = %v, want [League A League B]", got)
+	if got := facets["divisions"].([]string); len(got) != 3 || got[0] != "League A" || got[1] != "League B" || got[2] != "Premier League - Spain" {
+		t.Fatalf("divisions = %v, want [League A League B Premier League - Spain]", got)
 	}
 	if got := facets["activeDivisions"].([]string); len(got) != 2 || got[0] != "League B" || got[1] != "League A" {
 		t.Fatalf("active divisions = %v, want [League B League A]", got)

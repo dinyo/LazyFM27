@@ -25,7 +25,9 @@ type readerStatus struct {
 type App struct {
 	ctx            context.Context
 	dataDir        string
-	mu             sync.Mutex
+	mu             sync.RWMutex
+	historyMu      sync.Mutex
+	historyCache   map[string]cachedHistory
 	scan           sync.Mutex
 	dumpRevision   uint64
 	gameFile       os.FileInfo
@@ -35,6 +37,8 @@ type App struct {
 	scanStatus     *readerStatus
 	domainSnapshot object
 	domainPreset   *metaPreset
+	domainPlayers  map[string]object
+	domainHistory  object
 }
 
 func (a *App) startup(ctx context.Context) { a.ctx = ctx }
@@ -216,6 +220,9 @@ func (a *App) ClearData() (object, error) {
 	defer a.scan.Unlock()
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.historyMu.Lock()
+	defer a.historyMu.Unlock()
+	a.historyCache = nil
 	a.dumpRevision++
 	for _, name := range []string{"dump.json", "status.json", "dump.json.tmp"} {
 		if err := removeLocal(filepath.Join(a.dataDir, "scout", name)); err != nil {

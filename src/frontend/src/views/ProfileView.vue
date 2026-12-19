@@ -11,9 +11,10 @@ import MetaPanel from '../components/card/MetaPanel.vue';
 import AttrGrid from '../components/card/AttrGrid.vue';
 import StaffPanel from '../components/card/StaffPanel.vue';
 import DevHistory from '../components/card/DevHistory.vue';
-import PlayerCardButton from '../components/card/PlayerCardButton.vue';
+import ClubName from '../components/ClubName.vue';
+import { notify } from '../components/analysis/ToastHost.vue';
 
-const p = computed(() => state.selected as any);
+const p = computed(() => state.mode === 'profile' ? state.selected : null);
 const copied = ref(false);
 const isPlayer = computed(() => !!p.value?.attrs);
 const bidEstimate = computed(() => minimumBidEstimate(p.value));
@@ -49,9 +50,11 @@ async function copyName(): Promise<void> {
   try {
     await navigator.clipboard.writeText(String(p.value.name));
     copied.value = true;
+    notify('Name copied', 'success');
     window.setTimeout(() => (copied.value = false), 1500);
   } catch {
     copied.value = false;
+    notify('Could not copy name', 'error');
   }
 }
 
@@ -84,17 +87,16 @@ const flags = computed(() => {
           <UiButton
             v-if="isPlayer"
             class="rounded-md px-2 py-1 text-sm leading-none transition"
-            :class="shortlisted ? 'text-amber-300' : 'text-slate-600 hover:text-amber-300'"
+            :class="shortlisted ? '!text-yellow-300' : 'text-slate-600 hover:text-amber-300'"
             :title="shortlisted ? 'Remove from shortlist' : 'Add to shortlist'"
             :aria-pressed="shortlisted"
             @click="toggleShortlist"
           >
              <UiIcon :name="shortlisted ? 'star-filled' : 'star'" />
           </UiButton>
-          <PlayerCardButton v-if="isPlayer && p.attrs" :player="p" />
         </div>
         <div class="text-xs text-slate-400">
-          {{ getAge(p) ?? '–' }} · {{ nation }} · {{ p.club || 'Free agent' }}
+          {{ getAge(p) ?? '–' }} · {{ nation }} · <ClubName :player="p" />
           <span v-if="p.div"> · {{ p.div }}</span>
         </div>
         <div v-if="flags.length" class="flex flex-wrap gap-2">
@@ -122,7 +124,7 @@ const flags = computed(() => {
         <div><span class="text-slate-400">Est. value</span> <span class="text-slate-200">{{ fmtMoney(p.value) }}</span></div>
         <div v-if="p.fee != null"><span class="text-slate-400">Asking price</span> <span class="text-slate-200">{{ fmtMoney(p.fee) }}</span></div>
         <div v-if="isPlayer" :title="minimumBidEstimateTitle(p)">
-          <span class="text-slate-400">Min bid (est.)</span>
+          <span class="text-slate-400">Min bid</span>
           <span class="text-slate-200">{{ fmtMoney(bidEstimate?.amount) }}</span>
           <span class="block text-[10px] text-slate-500">
             {{ bidEstimate?.basis === 'askingPrice' ? 'Listed asking price' : bidEstimate ? 'Market value guide' : 'No estimate' }}

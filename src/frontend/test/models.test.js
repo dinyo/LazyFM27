@@ -22,6 +22,22 @@ globalThis.window = { api: {} };
 
 const { state } = await import('../src/stores/state.ts');
 const m = await import('../src/lib/models.ts');
+const { default: metaV2 } = await import('../src/presets/meta_v2.ts');
+
+test('Meta v2 normalizes all positions and rewards position-specific strengths', () => {
+  freshState();
+  m.applyMetaPreset(metaV2);
+  const score = (pos, value, extra = {}) => m.metaScore({
+    ...striker(1, value, extra), posArr: [pos], pressure: value,
+  });
+  for (const pos of ['GK', 'DC', 'DL', 'DM', 'MC', 'ML', 'AMC', 'ST']) {
+    assert.ok(Math.abs(score(pos, 20) - 100) < 1e-6, pos);
+    assert.equal(score(pos, 8), 0);
+  }
+  assert.ok(score('DC', 8, { JumpingReach: 18 }) > score('ML', 8, { JumpingReach: 18 }));
+  const work = WorkRate => score('ST', 8, { WorkRate });
+  assert.ok(work(12) - work(8) > work(16) - work(12));
+});
 
 // Keep meta view and caches deterministic for every test.
 const freshState = () => {
@@ -104,8 +120,14 @@ test('teamGroup maps team types to first, reserve and youth groups', () => {
   assert.equal(m.teamGroup({ teamType: 0 }), 'first');
   assert.equal(m.teamGroup({ teamType: 1 }), 'res');
   assert.equal(m.teamGroup({ teamType: 9 }), 'res');
-  assert.equal(m.teamGroup({ teamType: 10 }), 'youth');
+  assert.equal(m.teamGroup({ teamType: 10 }), 'res');
+  assert.equal(m.teamGroup({ teamType: 12 }), 'res');
+  assert.equal(m.teamGroup({ teamType: 11 }), 'youth');
+  assert.equal(m.teamGroup({ teamType: 13 }), 'youth'); // U19/youth
   assert.equal(m.teamGroup({ teamType: 25 }), 'youth');
+  assert.equal(m.teamGroup({ teamType: 10, isYouth: true, _domain: { teamGroup: 'res' } }), 'youth');
+  assert.equal(m.teamGroup({ teamType: 0, isYouth: true }), 'youth');
+  assert.equal(m.teamGroup({ teamType: 10, isYouth: false }), 'res');
   assert.equal(m.teamGroup(0), 'first');
   assert.equal(m.teamGroup({ teamType: '0' }), 'first');
 });

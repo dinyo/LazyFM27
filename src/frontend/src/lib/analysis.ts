@@ -270,6 +270,29 @@ export function clubFinanceValue(club: Club, keys: string[], seniorCount: number
   return numeric(first(club, keys));
 }
 
+const KNOWN_NATIONS = new Map([
+  'argentina', 'australia', 'austria', 'belgium', 'brazil', 'canada', 'chile', 'china',
+  'colombia', 'croatia', 'cyprus', 'czechia', 'denmark', 'england', 'finland', 'france',
+  'germany', 'greece', 'hungary', 'iceland', 'india', 'indonesia', 'ireland', 'israel',
+  'italy', 'japan', 'mexico', 'netherlands', 'northern ireland', 'norway', 'poland',
+  'portugal', 'romania', 'saudi arabia', 'scotland', 'serbia', 'south africa', 'south korea',
+  'spain', 'sweden', 'switzerland', 'turkey', 'ukraine', 'united arab emirates',
+  'united states', 'uruguay', 'wales',
+].map((nation) => [nation, nation.replace(/\b\w/g, (letter) => letter.toUpperCase())] as const));
+
+/** Use explicit country qualifiers in competition names when the dump lacks club nation. */
+export function clubNation(club: Club): string {
+  const explicit = String(club.nation || '').trim();
+  if (explicit) return explicit;
+  const division = String(club.div || club.league || '');
+  const parts = division.split(/[:;,|\/()–—-]+/).map((part) => part.trim().toLocaleLowerCase());
+  for (const part of parts) {
+    const nation = KNOWN_NATIONS.get(part);
+    if (nation) return nation;
+  }
+  return '';
+}
+
 export function clubColumns(
   seniorCount?: (club: Club) => number,
   bestXiAverage?: (club: Club) => number | null,
@@ -310,7 +333,7 @@ export function clubColumns(
   ];
   return [
     { key: 'name', label: 'Club', get: (c) => c.name || '' },
-    { key: 'nation', label: 'Nation', get: (c) => c.nation || '' },
+    { key: 'nation', label: 'Nation', get: clubNation },
     { key: 'division', label: 'Division', get: (c) => c.div || c.league || '' },
     ...squad,
     {
@@ -335,7 +358,7 @@ function clubText(club: Club): { name: string; nation: string; division: string 
   if (cached) return cached;
   const value = {
     name: String(club.name || '').toLowerCase(),
-    nation: String(club.nation || '').toLowerCase(),
+    nation: clubNation(club).toLowerCase(),
     division: String(club.div || club.league || '').toLowerCase(),
   };
   clubTextCache.set(club, value);

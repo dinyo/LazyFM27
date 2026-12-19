@@ -40,6 +40,10 @@ internal static class Scout
                             GameShortlist.WriteResponse(pipe);
                             pipe.WaitForPipeDrain();
                             break;
+                        case 3:
+                            PlayerScreen.WriteResponse(pipe);
+                            pipe.WaitForPipeDrain();
+                            break;
                     }
                 }
                 catch (IOException) { }

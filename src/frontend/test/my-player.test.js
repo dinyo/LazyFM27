@@ -32,7 +32,7 @@ test('reserve team players are included when the reserve team is selected', () =
   );
 });
 
-test('U21 and U23 team players are included when reserves are selected', () => {
+test('reserves include U21 and exclude U18', () => {
   const players = [
     { id: 1, clubId: 10, teamType: 10 },
     { id: 2, clubId: 10, teamType: 0 },
@@ -43,7 +43,7 @@ test('U21 and U23 team players are included when reserves are selected', () => {
 
   assert.deepEqual(
     myClubPlayers(players, { myClubId: 10 }, ['res']).map((player) => player.id),
-    [1, 4],
+    [1],
   );
 });
 
@@ -52,13 +52,13 @@ test('U18 and U19 team players are included when youth is selected', () => {
     { id: 1, clubId: 10, teamType: 11 }, // U18
     { id: 2, clubId: 10, teamType: 13 }, // U19/youth
     { id: 3, clubId: 10, teamType: 10 }, // U21
-    { id: 4, clubId: 10, teamType: 12 }, // U23
+    { id: 4, clubId: 10, teamType: 12 }, // Manchester City U18
     { id: 5, clubId: 10, teamType: 10, isYouth: true }, // explicit youth flag
   ];
 
   assert.deepEqual(
     myClubPlayers(players, { myClubId: 10 }, ['youth']).map((player) => player.id),
-    [1, 2, 5],
+    [1, 2, 4],
   );
 });
 

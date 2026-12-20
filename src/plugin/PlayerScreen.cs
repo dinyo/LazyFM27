@@ -68,6 +68,13 @@ public sealed class PlayerScreen : MonoBehaviour
     {
         if (id is 0 or uint.MaxValue)
             throw new InvalidOperationException("Invalid player ID.");
+        return ResolveIndices(new[] { id })[0];
+    }
+
+    internal static int[] ResolveIndices(uint[] ids)
+    {
+        var wanted = ids.Select((id, index) => (id, index)).ToDictionary(x => x.id, x => x.index);
+        var indices = new int[ids.Length];
         int signature = SnapshotCapture.PersonSignatureRva ??
             throw new InvalidOperationException("Run Scan game in this FM session first.");
         using var process = Process.GetCurrentProcess();
@@ -79,15 +86,22 @@ public sealed class PlayerScreen : MonoBehaviour
         for (int i = 0; i < table.Pointers.Count; i++)
         {
             ulong person = table.Pointers[i];
-            if (memory.U32(person + layout.OBJ_DUNI) == id &&
-                memory.Classify(memory.Ptr(person), person, layout)?.Kind == ObjectKind.Player)
-                return checked((int)table.Slots[i]);
+            var uid = memory.U32(person + layout.OBJ_DUNI);
+            if (!wanted.TryGetValue(uid, out int index) ||
+                memory.Classify(memory.Ptr(person), person, layout)?.Kind != ObjectKind.Player) continue;
+            indices[index] = checked((int)table.Slots[i]);
+            wanted.Remove(uid);
+            if (wanted.Count == 0) return indices;
         }
         throw new InvalidOperationException("This player is not in the loaded career. Run Scan game again.");
     }
 
     public void Update()
     {
+        PlayingTimeHappiness.Update();
+        Training.Update();
+        BestXI.Update();
+        Availability.Update();
         Request request;
         lock (Gate)
         {

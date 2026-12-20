@@ -12,19 +12,14 @@ Tested only on Windows, Steam, and FM 27.2.1
 
 - Go on Holiday / Vacation, but matches still credited to the manager.
 - Meta Scoring.
-- Best XI with custom tactic (on possession tactic only)
+- Best XI with an in-possession tactic imported from the open game or built as a custom tactic
 - Analysis, comparing your team with shortlist, per position, side by side.
 - Load shortlist from game
+- playing time happiness
 
 ### On progress
-
-- playing time happiness
 - AI Minimum bid
 - Interested or not (alternatively, you can just load shortlist that had been filtered in game)
-
-### todo
-
-- set mass training
 
 ## How to Use
 
@@ -33,6 +28,8 @@ Tested only on Windows, Steam, and FM 27.2.1
 3. Choose game folder
 4. Install dll.
 5. Play the Game.
+
+To import a Best XI shape, open FM's Tactics screen with **In Possession** selected, then click **Import from FM** in Best XI.
 
 ---
 

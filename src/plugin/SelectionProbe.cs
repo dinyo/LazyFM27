@@ -134,22 +134,85 @@ internal static class SelectionProbe
     }
 
     private static void ObserveOutbound(
+        FM.GamePlugin.GameInteropSubsystem __instance,
         [HarmonyArgument(0)] uint eventID,
         [HarmonyArgument(1)] object objectTo,
         [HarmonyArgument(2)] object data)
     {
         RecordHolidayEvent(eventID);
+        Training.Channel = __instance;
+        if (eventID is 1222759635 or 1483633258 or 1869444196 or 846022770 or
+            3824478846 or 4108082463 or 4108082471 or 1632595570)
+        {
+            try
+            {
+                var target = objectTo as SI.Interop.InteropReference;
+                Training.Observe(eventID);
+                var keys = new List<string>();
+                var ids = target?.m_id;
+                if (ids != null)
+                    for (int i = 0; i < Math.Min(ids.Count, 16); i++)
+                        keys.Add($"{ids[i].ID:X8}={ids[i].Value}");
+                var value = data as SI.Core.TypedValue;
+                log.LogInfo($"Training event {eventID}: target={DescribeTarget(target)}; " +
+                    $"keys={string.Join(",", keys)}; data={TrainingData(value, 0)}");
+            }
+            catch (Exception e)
+            {
+                log.LogWarning($"Training event {eventID} unavailable: {e.GetType().Name}");
+            }
+            return;
+        }
         if (!IsSelectionEvent(eventID)) return;
         try
         {
+            var target = objectTo as SI.Interop.InteropReference;
+            var keys = new List<string>();
+            if (target?.m_id != null)
+                for (int i = 0; i < Math.Min(target.m_id.Count, 32); i++)
+                    keys.Add($"{target.m_id[i].ID:X8}={target.m_id[i].Value}");
             log.LogInfo(
                 $"Selection input: {EventName(eventID)}; holidayActive={Plugin.Active}; " +
-                $"target={DescribeTarget(objectTo)}; data={Describe(data)}");
+                $"target={DescribeTarget(objectTo)}; keys={string.Join(",", keys)}; " +
+                $"data={TrainingData(data as SI.Core.TypedValue, 0)}");
         }
         catch (Exception error)
         {
             log.LogWarning($"Selection probe could not read event {eventID}: {error.GetType().Name}");
         }
+    }
+
+    private static string TrainingData(SI.Core.TypedValue value, int depth)
+    {
+        if (value == null || value.IsNull) return "null";
+        var raw = value.Get();
+        var person = raw?.TryCast<FM.UI.PersonReference>();
+        if (person != null) return $"PersonReference(index={person.Index})";
+        var record = raw?.TryCast<SI.Core.Record>();
+        if (record != null && depth < 2)
+        {
+            var fields = new List<string>();
+            foreach (uint key in new uint[] { 0x43714D41, 0x526B3755, 0x4F516A6E, 0x37724B6E })
+            {
+                if (record.TryGetValue(key, out var field))
+                    fields.Add($"{key:X8}={TrainingData(field, depth + 1)}");
+            }
+            if (depth > 0 || fields.Count != record.Count)
+            {
+                var entries = record.GetEnumerator();
+                while (fields.Count < 16 && entries.MoveNext())
+                {
+                    var entry = entries.Current;
+                    if (!fields.Exists(s => s.StartsWith($"{entry.Key:X8}=")))
+                        fields.Add($"{entry.Key:X8}={TrainingData(entry.Value, depth + 1)}");
+                }
+            }
+            return "{" + string.Join(",", fields) + "}";
+        }
+        string text;
+        try { text = value.AsString(); }
+        catch { text = raw?.ToString() ?? "null"; }
+        return $"{value.DataType?.FullName}:{text.Substring(0, Math.Min(text.Length, 100))}";
     }
 
     private static void ObserveInboundObject(

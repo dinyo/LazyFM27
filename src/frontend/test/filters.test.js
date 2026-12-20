@@ -24,6 +24,22 @@ test('staff recruitability is enabled by default', () => {
   assert.equal(state.filters.recruitableOnly, true);
 });
 
+test('playing-time sorting uses numeric score values, with missing scores last', () => {
+  const rows = [
+    { id: 1, name: 'Nine', playingTimeHappiness: '9' },
+    { id: 2, name: 'Fifty four', playingTimeHappiness: '54' },
+    { id: 3, name: 'Negative', playingTimeHappiness: '-10' },
+    { id: 4, name: 'Missing', playingTimeHappiness: null },
+  ];
+  state.sortKey = 'playingTimeHappiness';
+  state.sortDir = -1;
+  assert.deepEqual(apply(rows, {}), [2, 1, 3, 4]);
+  state.sortDir = 1;
+  assert.deepEqual(apply(rows, {}), [3, 1, 2, 4]);
+  state.sortKey = 'ca';
+  state.sortDir = -1;
+});
+
 function player(id, { posArr = [], posProficiency, age = 20 } = {}) {
   return { id, name: `Player ${id}`, age, posArr, posProficiency };
 }

@@ -8,7 +8,7 @@ using HarmonyLib;
 
 namespace LazyFM27;
 
-[BepInPlugin("lazyfm27", "LazyFM27", "1.4.0")]
+[BepInPlugin("lazyfm27", "LazyFM27", "1.6.0")]
 [HarmonyPatch]
 public sealed class Plugin : BasePlugin
 {
@@ -16,6 +16,10 @@ public sealed class Plugin : BasePlugin
     private static Plugin current;
     internal static volatile bool Active;
     internal static void ReportScoutError(string kind) => current.Log.LogWarning($"Scout: {kind}");
+    internal static void ReportCalendar(int team, string property) =>
+        current.Log.LogInfo($"Training calendar reply team={team} property={property}");
+    internal static void ReportTraining(int team, DateTime date, int slot, int old, int next) =>
+        current.Log.LogInfo($"Training request team={team} date={date:yyyy-MM-dd} slot={slot} session={old}->{next}");
     internal static void ReportNavigation(uint id, int index) =>
         current.Log.LogInfo($"Player profile requested: UID={id}, person index={index}");
 
@@ -36,7 +40,8 @@ public sealed class Plugin : BasePlugin
             harmony.PatchAll(typeof(Plugin));
             SelectionProbe.Install(Log);
             PlayingTimeHappiness.Install(Log);
-            Log.LogInfo("LazyFM27 loaded: Holiday credit 27.2.1. Live toggle enabled.");
+            BestXI.Install(Log);
+            Log.LogInfo($"LazyFM27 loaded: Holiday credit 27.2.1. Live toggle enabled; {Training.BuildMarker}.");
         }
         catch (Exception error)
         {

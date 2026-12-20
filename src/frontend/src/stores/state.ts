@@ -6,6 +6,7 @@ import { interestLevels, trialLabel } from '../lib/interest';
 import { squadTeamGroup } from '../lib/my-player';
 import { api, onDumpChunk, onDumpEnd } from '../lib/bridge';
 import { adaptFmfDump, normalizeShortlistIds } from '../lib/parse-core.js';
+import { playingTimeScore } from '../lib/playing-time';
 import {
   POS_RANK,
   caGrowth,
@@ -407,6 +408,8 @@ function sortValue(p: any, key: string): number | string | null {
     case 'value':
     case 'wage':
       return p[key] ?? null;
+    case 'playingTimeHappiness':
+      return playingTimeScore(p.playingTimeHappiness);
     case 'pos':
       return bestPosRank(p);
     case 'club':

@@ -15,7 +15,7 @@ internal static class Scout
     internal static void Start()
     {
         ScanLog.Kind = "BepInEx";
-        ScanLog.Version = "1.4.0";
+        ScanLog.Version = "1.6.0";
         new Thread(Serve) { IsBackground = true, Name = "LazyFM27 Scout" }.Start();
     }
 
@@ -42,6 +42,30 @@ internal static class Scout
                             break;
                         case 3:
                             PlayerScreen.WriteResponse(pipe);
+                            pipe.WaitForPipeDrain();
+                            break;
+                        case 9:
+                            Training.WriteResponse(pipe, false);
+                            pipe.WaitForPipeDrain();
+                            break;
+                        case 10:
+                            Training.WriteResponse(pipe, true);
+                            pipe.WaitForPipeDrain();
+                            break;
+                        case 6:
+                            Training.WriteResponse(pipe, false, probe: true);
+                            pipe.WaitForPipeDrain();
+                            break;
+                        case 11:
+                            Availability.WriteResponse(pipe);
+                            pipe.WaitForPipeDrain();
+                            break;
+                        case 8:
+                            BestXI.WriteResponse(pipe);
+                            pipe.WaitForPipeDrain();
+                            break;
+                        case 7:
+                            GameTactic.WriteResponse(pipe);
                             pipe.WaitForPipeDrain();
                             break;
                     }

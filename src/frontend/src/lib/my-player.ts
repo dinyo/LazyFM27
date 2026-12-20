@@ -42,7 +42,6 @@ export function myClubPlayers(
 }
 
 export function squadTeamGroup(player: any, meta: Record<string, any>): string | null {
-  if (player.isYouth === true) return 'youth';
   const loanedOut = player.ownerClub && normalizedName(player.ownerClub) === normalizedName(meta.myClub) &&
     normalizedName(player.club) !== normalizedName(player.ownerClub);
   return loanedOut && player.ownerTeamType != null ? teamGroup(player.ownerTeamType) : teamGroup(player);

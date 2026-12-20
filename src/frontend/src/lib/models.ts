@@ -471,19 +471,23 @@ export function getAge(p: any): number | null | undefined {
   return p?.age;
 }
 
-// FM team types are the fallback; the reader's explicit youth flag takes priority.
-const RESERVE_TEAM_TYPES = new Set([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 30]);
+// FM27: 10 = U21, 11 = U19, 12 = U18/U17. Squad membership takes priority.
+const RESERVE_TEAM_TYPES = new Set([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 30]);
 export function teamGroup(p: any): string | null {
-  if (p && typeof p === 'object' && p.isYouth === true) return 'youth';
-  const domainGroup = p && typeof p === 'object' ? p._domain?.teamGroup : null;
-  if (domainGroup === 'first' || domainGroup === 'res' || domainGroup === 'youth') return domainGroup;
-  const raw = typeof p === 'object' && p !== null ? p.teamType : p;
+  if (p && typeof p === 'object') {
+    const group = teamGroup(p.teamType);
+    if (group) return group;
+    if (p.isYouth === true) return 'youth';
+    const cached = p._domain?.teamGroup;
+    return cached === 'first' || cached === 'res' || cached === 'youth' ? cached : null;
+  }
+  const raw = p;
   if (raw == null || raw === '') return null;
   const tt = Number(raw);
   if (!Number.isFinite(tt)) return null;
   if (tt === 0) return 'first';
   if (RESERVE_TEAM_TYPES.has(tt)) return 'res';
-  if (tt === 11 || tt >= 13) return 'youth';
+  if (tt >= 11) return 'youth';
   return null;
 }
 

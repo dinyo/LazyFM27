@@ -680,8 +680,8 @@ internal static class SnapshotCapture
         // entries resolved by PROBING against the known PersonRecord addresses (the
         // entries are not person pointers; name resolution gave noise, but a pointer
         // field inside them points to the player). Yields the real team per player
-        // (tt: 0=first, 3=reserves, 10=U21, 12=U23, 11=U18) and the team division.
-        // Youth status itself comes from the person's explicit flag. All teams also vote
+        // (tt: 0=first, 3=reserves, 10=U21, 11=U19, 12=U18/U17) and the team division.
+        // The person flag is separate from squad membership. All teams also vote
         // on the in-game date via [team+0xA0]+0x94.
         DateVotes = new Dictionary<uint, int>();
         foreach (ulong club in clubAddrs)
@@ -912,6 +912,13 @@ internal static class SnapshotCapture
         }
         WriteStatus("scanning", players.Count, staff.Count, null, 0.90);
 
+        SetPhase("Reading playing-time happiness for my club", 0.90);
+        var squad = players.Values
+            .Where(p => LazyFM27.PlayingTimeHappiness.InScope(MyClub, MyClubGender, p.Club, p.OwnerClub, p.Gender))
+            .ToArray();
+        var levelReader = LazyFM27.HappinessReceiver.Create(mem, DiagMyTeam, squad);
+        LazyFM27.PlayingTimeHappiness.CaptureForScan(squad.Select(p => p.DatabaseIndex), levelReader);
+        foreach (var p in squad) p.NativePlayingTime = levelReader != null;
         SetPhase("Writing scouting snapshot", 0.90);
         WriteJson(players.Values, staff.Values, clubCatalog);
         PersonSignatureRva = heapSweep ? null : checked((int)(signatureTable.Match - mem.GpBase));
@@ -1834,7 +1841,7 @@ internal static class SnapshotCapture
             {
                 j.Prop("playingTimeHappiness", playingTime);
                 j.Prop("playingTimeHappinessStatus", playingTimeStatus);
-                j.Prop("playingTimeHappinessSource", "bepinex-ui-channel");
+                j.Prop("playingTimeHappinessSource", p.NativePlayingTime ? "fm-native-level" : "bepinex-ui-channel");
             }
             else
             {
@@ -2028,6 +2035,7 @@ internal sealed class PersonRecord
 {
     public uint Uid;
     public int DatabaseIndex = -1;
+    public bool NativePlayingTime;
     public string Name;
     public int Age;
     public int BirthYear;
@@ -2039,7 +2047,7 @@ internal sealed class PersonRecord
     public string OwnerClub;    // parent club (full contract); != Club when on loan
     public string Div;
     public int Gender;          // 0 = male, 1 = female
-    public int TeamType = -1;   // 0 = first, ~3 = reserves, 10 = U21, 12 = U23/reserve, 11 and >=13 = youth; -1 = unknown
+    public int TeamType = -1;   // -1 = unknown
     public bool IsYouth;
     public int OwnerTeamType = -1;   // team at the parent club (squad walk); only relevant for loans
     public bool IsPlayer;

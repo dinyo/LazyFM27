@@ -121,12 +121,12 @@ test('teamGroup maps team types to first, reserve and youth groups', () => {
   assert.equal(m.teamGroup({ teamType: 1 }), 'res');
   assert.equal(m.teamGroup({ teamType: 9 }), 'res');
   assert.equal(m.teamGroup({ teamType: 10 }), 'res');
-  assert.equal(m.teamGroup({ teamType: 12 }), 'res');
+  assert.equal(m.teamGroup({ teamType: 12, _domain: { teamGroup: 'res' } }), 'youth');
   assert.equal(m.teamGroup({ teamType: 11 }), 'youth');
   assert.equal(m.teamGroup({ teamType: 13 }), 'youth'); // U19/youth
   assert.equal(m.teamGroup({ teamType: 25 }), 'youth');
-  assert.equal(m.teamGroup({ teamType: 10, isYouth: true, _domain: { teamGroup: 'res' } }), 'youth');
-  assert.equal(m.teamGroup({ teamType: 0, isYouth: true }), 'youth');
+  assert.equal(m.teamGroup({ isYouth: true }), 'youth');
+  assert.equal(m.teamGroup({ teamType: 0, isYouth: true }), 'first');
   assert.equal(m.teamGroup({ teamType: 10, isYouth: false }), 'res');
   assert.equal(m.teamGroup(0), 'first');
   assert.equal(m.teamGroup({ teamType: '0' }), 'first');

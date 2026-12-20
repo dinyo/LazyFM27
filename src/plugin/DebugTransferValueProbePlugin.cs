@@ -1,5 +1,7 @@
+using System;
 using BepInEx;
 using BepInEx.Unity.IL2CPP;
+using UnityEngine;
 
 namespace LazyFM27;
 
@@ -10,5 +12,13 @@ public sealed class DebugTransferValueProbePlugin : BasePlugin
     {
         Log.LogInfo("Read-only FM binding probe loaded. It will not send transfer offers.");
         DebugTransferValueProbe.Install(Log);
+        AddComponent<DebugTransferValueProbeDriver>();
     }
+}
+
+public sealed class DebugTransferValueProbeDriver : MonoBehaviour
+{
+    public DebugTransferValueProbeDriver(IntPtr pointer) : base(pointer) { }
+
+    public void Update() => DebugTransferValueProbe.Update();
 }

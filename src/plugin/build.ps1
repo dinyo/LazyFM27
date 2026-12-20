@@ -29,12 +29,20 @@ if ($Probe) {
     & $csc /nologo /noconfig /nostdlib /deterministic /optimize /target:library "/out:$Output" @refs "$PSScriptRoot\ScoutProbe.cs"
 } elseif ($ProbeTransferValue) {
     $extra = "/r:$GamePath\dotnet\System.Threading.dll"
+    $refs += "/r:$bep\interop\FM.GamePlugin.dll"
+    $refs += "/r:$bep\interop\UnityEngine.CoreModule.dll"
     & $csc /nologo /noconfig /nostdlib /deterministic /optimize /target:library "/out:$Output" @refs $extra "$PSScriptRoot\DebugTransferValueProbe.cs" "$PSScriptRoot\DebugTransferValueProbePlugin.cs"
 } else {
     $reader = (Get-ChildItem "$PSScriptRoot\Reader\*.cs").FullName
     $reader += "$PSScriptRoot\LineupProbe.cs"
     $reader += "$PSScriptRoot\GameShortlist.cs"
     $reader += "$PSScriptRoot\PlayerScreen.cs"
+    $reader += "$PSScriptRoot\Training.cs"
+    $reader += "$PSScriptRoot\BestXI.cs"
+    $refs += "/r:$bep\interop\UnityEngine.UIElementsModule.dll"
+    $reader += "$PSScriptRoot\GameTactic.cs"
+    $reader += "$PSScriptRoot\Availability.cs"
+    $refs += "/r:$bep\interop\FM.GamePlugin.dll"
     $refs += "/r:$GamePath\dotnet\Microsoft.Win32.Primitives.dll"
     $extra = foreach ($n in 'System.IO.Pipes','System.Linq','System.Threading','System.Threading.Tasks.Parallel','System.Collections.Concurrent','System.Memory','System.Text.RegularExpressions','System.Text.Encoding.Extensions','System.Runtime.Extensions') { "/r:$GamePath\dotnet\$n.dll" }
     & $csc /nologo /noconfig /nostdlib /deterministic /optimize /unsafe /target:library "/out:$Output" @refs @extra @reader "$PSScriptRoot\Scout.cs" "$PSScriptRoot\Plugin.cs" "$PSScriptRoot\HolidayCredit.cs" "$PSScriptRoot\SelectionProbe.cs" "$PSScriptRoot\PlayingTimeHappiness.cs" "$PSScriptRoot\DebugTransferValueProbe.cs"

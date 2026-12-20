@@ -54,12 +54,6 @@ onDeactivated(() => clearInterval(timer));
 
 <template>
   <section class="mx-auto max-w-4xl space-y-4">
-    <div class="rounded-2xl border border-emerald-900/70 bg-linear-to-br from-emerald-950/70 to-slate-900 p-6">
-      <p class="text-xs font-semibold uppercase tracking-wider text-emerald-300">Game tools</p>
-      <h1 class="mt-1 text-3xl font-semibold tracking-tight text-slate-100">{{ wails ? 'Holiday credit' : dashboard?.installer ? 'Install BepInEx' : 'Holiday & Setup' }}</h1>
-      <p class="mt-2 text-sm text-slate-400">{{ wails ? 'FM 27.2.1 · Switch credit on or off during Holiday without restarting FM.' : dashboard?.installer ? 'Set up the Football Manager 27 mod loader.' : 'Set up the LazyFM27 plugin and credit matches played while on Holiday.' }}</p>
-    </div>
-
     <section v-if="!wails" class="space-y-3 rounded-lg border border-slate-800 bg-slate-900 p-4">
       <h2 class="text-sm font-semibold">Game folder</h2>
       <div class="flex flex-wrap items-center gap-2">
@@ -121,8 +115,7 @@ onDeactivated(() => clearInterval(timer));
         />
         Credit matches played on Holiday
       </label>
-      <p v-if="wails" class="text-xs text-amber-300">Experimental. Test on a backup save. Changes apply to the next result recorded during Holiday. Past results stay unchanged.</p>
-      <p v-else class="text-xs text-slate-400">Enabling credit turns off legacy automation and event suppression.</p>
+      <p v-if="!wails" class="text-xs text-slate-400">Enabling credit turns off legacy automation and event suppression.</p>
     </section>
 
     <p v-if="error || dashboard?.startupError" role="alert" class="whitespace-pre-line text-sm text-red-400">{{ error || dashboard?.startupError }}</p>

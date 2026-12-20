@@ -102,9 +102,9 @@ test('matchesTeamFilter reads the player team type through teamGroup', () => {
   assert.equal(xi.matchesTeamFilter({ id: 1, teamType: 0 }, new Set(['first'])), true);
   assert.equal(xi.matchesTeamFilter({ id: 1, teamType: 1 }, new Set(['first'])), false);
   assert.equal(xi.matchesTeamFilter({ id: 1, teamType: 10 }, new Set(['res'])), true);
-  assert.equal(xi.matchesTeamFilter({ id: 1, teamType: 12 }, new Set(['res'])), true);
+  assert.equal(xi.matchesTeamFilter({ id: 1, teamType: 12 }, new Set(['youth'])), true);
   assert.equal(xi.matchesTeamFilter({ id: 1, teamType: 11 }, new Set(['youth'])), true);
-  assert.equal(xi.matchesTeamFilter({ id: 1, teamType: 10, isYouth: true }, new Set(['youth'])), true);
+  assert.equal(xi.matchesTeamFilter({ id: 1, teamType: 10, isYouth: true }, new Set(['youth'])), false);
   assert.equal(xi.matchesTeamFilter({ id: 1 }, new Set(['first'])), false);
 });
 

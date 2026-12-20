@@ -37,6 +37,8 @@ interface AppApi {
     dashboard(): Promise<HolidayDashboard>;
     browse(): Promise<string | null>;
     setCredit(enabled: boolean): Promise<string>;
+    trainingFixtures(): Promise<{today: string; teams: {id: number; kind: number; group: string; dates: string[]; days: Record<string, number[]> | null}[]}>;
+    applyTraining(plan: {team: number; today: string; end: string; dates: string[]; changes: {date: string; from: number[]; to: number[]}[]}): Promise<{verified?: number; days?: Record<string, number[]>}>;
     installPlugin(): Promise<string>;
     installLoader(): Promise<string>;
   };
@@ -49,6 +51,9 @@ interface AppApi {
   playerDomainDetails?(ids: (number | string)[]): Promise<Record<string, Record<string, any>>>;
   applyDomainFilters?(request: Record<string, any>): Promise<(number | string)[]>;
   calculateBestXI?(request: Record<string, any>): Promise<Record<string, any>>;
+  pickBestXI?(players: { id: number; position: number }[]): Promise<void>;
+  importGameTactic?(): Promise<number[]>;
+  checkAvailability(ids: number[]): Promise<{ blocked: Record<string, string>; checked: number[] }>;
   domainRankValues?(request: Record<string, any>): Promise<number[]>;
   calculateSquadAnalysis?(request: Record<string, any>): Promise<Record<string, any>>;
   filterDomainClubs?(request: Record<string, any>): Promise<(number | string)[]>;

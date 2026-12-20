@@ -4,7 +4,6 @@ import UiIcon from '../components/ui/UiIcon.vue';
 import { computed, ref } from 'vue';
 import { state, saveShortlist } from '../stores/state';
 import { getAge, isFree, preferredJobLabel, currentJobLabel } from '../lib/models';
-import { minimumBidEstimate, minimumBidEstimateTitle } from '../lib/transferEstimate';
 import { fmtDate, fmtMoney, fmtWage } from '../lib/format';
 import CapaGauge from '../components/card/CapaGauge.vue';
 import MetaPanel from '../components/card/MetaPanel.vue';
@@ -17,7 +16,6 @@ import { notify } from '../components/analysis/ToastHost.vue';
 const p = computed(() => state.mode === 'profile' ? state.selected : null);
 const copied = ref(false);
 const isPlayer = computed(() => !!p.value?.attrs);
-const bidEstimate = computed(() => minimumBidEstimate(p.value));
 const wageSuffix = computed(() => (state.wagePer === 'm' ? '/mo' : state.wagePer === 'y' ? '/yr' : '/wk'));
 const nation = computed(() => {
   const n = p.value?.nat ?? p.value?.nation ?? p.value?.nations;
@@ -123,13 +121,6 @@ const flags = computed(() => {
         </template>
         <div><span class="text-slate-400">Est. value</span> <span class="text-slate-200">{{ fmtMoney(p.value) }}</span></div>
         <div v-if="p.fee != null"><span class="text-slate-400">Asking price</span> <span class="text-slate-200">{{ fmtMoney(p.fee) }}</span></div>
-        <div v-if="isPlayer" :title="minimumBidEstimateTitle(p)">
-          <span class="text-slate-400">Min bid</span>
-          <span class="text-slate-200">{{ fmtMoney(bidEstimate?.amount) }}</span>
-          <span class="block text-[10px] text-slate-500">
-            {{ bidEstimate?.basis === 'askingPrice' ? 'Listed asking price' : bidEstimate ? 'Market value guide' : 'No estimate' }}
-          </span>
-        </div>
         <div><span class="text-slate-400">Wage</span> <span class="text-slate-200">{{ fmtWage(p.wage) }} <span class="text-slate-500">{{ p.wage > 0 ? wageSuffix : '' }}</span></span></div>
         <div v-if="p.worldRep"><span class="text-slate-400">Reputation</span> <span class="text-slate-200">{{ p.worldRep }}</span></div>
         <div><span class="text-slate-400">Contract</span> <span class="text-slate-200">{{ fmtDate(p.expires) || '–' }}</span></div>

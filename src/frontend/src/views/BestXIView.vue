@@ -14,7 +14,7 @@ import { notify } from '../components/analysis/ToastHost.vue';
 import { rowsById, state } from '../stores/state';
 import {
   XI_FORMATIONS, XI_FORMATION_ALIASES,
-  autoDetectBestFormation, averageScore, findOptimalLineup, fmtMeta,
+  autoDetectBestFormation, averageScore, findOptimalLineup, fmtMeta, playingTimeXI,
   indexPositionScores, isValidFormation, selectedTeamGroups, slotFmPositions,
   type LineupResult, type Player, type RemainingGroup, type ScoreIndex, type Slot,
 } from '../lib/bestxi';
@@ -86,6 +86,7 @@ const renameOpen = ref(false);
 const renameValue = ref('');
 const renameError = ref('');
 const tacticError = ref('');
+const gameTacticPending = ref(false);
 const selectedTacticKeys = ref<string[]>([]);
 
 const formationKey = computed({
@@ -122,7 +123,32 @@ const tacticName = computed(() => nextTacticName(tacticShape.value));
 const threshold = computed(() => Math.max(1, Math.min(20, Number(state.xiProfThreshold) || 15)));
 const groups = computed(() => selectedTeamGroups(state.xiTeamFilter));
 
+const automatic = ref<Record<string, string>>({});
+const checking = ref(false);
+watch(() => state.players, () => { automatic.value = {}; });
+async function autoUnavailable() {
+  if (checking.value || !fullSquad.value.length) return;
+  const snapshot = state.players;
+  const ids = fullSquad.value.map(player => Number(player.id));
+  checking.value = true;
+  try {
+    const { blocked, checked } = await window.api.checkAvailability(ids);
+    if (snapshot !== state.players) return;
+    const next = { ...automatic.value };
+    for (const id of checked) delete next[id];
+    automatic.value = { ...next, ...blocked };
+    const missing = ids.length - checked.length;
+    const message = `FM flagged ${Object.keys(blocked).length} of ${ids.length} players.`;
+    notify(missing ? `${message} Injury or suspension data incomplete for ${missing}.` : message, missing ? 'warning' : 'success');
+  } catch (error) {
+    notify(error instanceof Error ? error.message : String(error), 'error');
+  } finally {
+    checking.value = false;
+  }
+}
+
 function isIgnored(id: number | string): boolean {
+  if (automatic.value[id]) return true;
   const ignored = state.xiIgnored as unknown;
   return ignored instanceof Set ? ignored.has(id) : Array.isArray(ignored) && ignored.includes(id);
 }
@@ -132,11 +158,13 @@ function ignore(id: number | string): void {
   else state.xiIgnored = [...(Array.isArray(ignored) ? ignored : []), id] as never;
 }
 function clearIgnored(): void {
+  automatic.value = {};
   const ignored = state.xiIgnored as unknown;
   if (ignored instanceof Set) ignored.clear();
   else state.xiIgnored = [] as never;
 }
 function restore(id: number | string): void {
+  delete automatic.value[id];
   const ignored = state.xiIgnored as unknown;
   if (ignored instanceof Set) ignored.delete(id);
   else state.xiIgnored = (Array.isArray(ignored) ? ignored : []).filter((item) => item !== id) as never;
@@ -175,7 +203,8 @@ const ignoredPlayers = computed<Player[]>(() => useGoBestXi.value
   : fullSquad.value.filter((player) => isIgnored(player.id)));
 const ignoredIds = computed(() => {
   const value = state.xiIgnored as unknown;
-  return value instanceof Set ? [...value] : Array.isArray(value) ? value : [];
+  const manual = value instanceof Set ? [...value] : Array.isArray(value) ? value : [];
+  return [...manual, ...Object.keys(automatic.value).map(Number)];
 });
 const allPlayerIds = computed(() => (state.players || []).map((player) => player.id));
 
@@ -366,6 +395,29 @@ function openPlayer(player: Player): void {
 
 const remainingPositions = computed(() => [...new Set(formation.value.flatMap(slotFmPositions))]);
 
+// FMPositionHelper.PositionID, including left/right central slots.
+const pitchKeys = ['', 'gk', 'dr', 'dc-r', 'dc', 'dc-l', 'dl', 'wbr', 'dm-r', 'dm', 'dm-l', 'wbl',
+  'mr', 'mc-r', 'mc', 'mc-l', 'ml', 'amr', 'amc-r', 'amc', 'amc-l', 'aml', 'st-r', 'st', 'st-l'];
+const picking = ref('');
+const happinessResult = computed(() => playingTimeXI(squad.value, formation.value, metaIndex.value, threshold.value));
+const pickLabels = { meta: 'Meta', metapa: 'Meta PA', happiness: 'Playing time' };
+async function pickXI(mode: keyof typeof pickLabels) {
+  if (picking.value || !window.api?.pickBestXI) return;
+  const result = mode === 'meta' ? metaResult.value : mode === 'metapa' ? paResult.value : happinessResult.value;
+  const players = result.lineup.map(({ player }, i) => ({
+    id: Number(player?.id), position: pitchKeys.indexOf(tacticKeyForSlot(formation.value[i]) ?? ''),
+  }));
+  picking.value = mode;
+  try {
+    await window.api.pickBestXI(players);
+    notify(`${pickLabels[mode]} starting XI verified in FM.`, 'success');
+  } catch (error) {
+    notify(error instanceof Error ? error.message : String(error), 'error');
+  } finally {
+    picking.value = '';
+  }
+}
+
 function tacticKeyForSlot(slot: Slot): string | null {
   const position = slotFmPositions(slot)[0];
   const suffix = slot.side === 'CL' || slot.side === 'L' ? '-l' : slot.side === 'CR' || slot.side === 'R' ? '-r' : '';
@@ -394,12 +446,56 @@ function keysForFormation(slots: Slot[]): string[] {
 }
 
 function nextTacticName(shape: string): string {
-  const base = `Custom ${shape}`;
+  return uniqueTacticName(`Custom ${shape}`);
+}
+
+function uniqueTacticName(base: string): string {
   const isUsed = (name: string) => !!XI_FORMATIONS[name] || !!state.xiCustomFormations[name];
   if (!isUsed(base)) return base;
   let index = 2;
   while (isUsed(`${base} (${index})`)) index += 1;
   return `${base} (${index})`;
+}
+
+function shapeName(slots: Slot[]): string {
+  const keys = keysForFormation(slots);
+  return TACTIC_SHAPE_GROUPS
+    .map((group) => group.filter((key) => keys.includes(key)).length)
+    .filter((count) => count > 0)
+    .join('-') || 'Custom';
+}
+
+async function importGameTactic(): Promise<void> {
+  if (!window.api?.importGameTactic) {
+    notify('Import from game is available in the Wails app.', 'warning');
+    return;
+  }
+  if (gameTacticPending.value) return;
+
+  gameTacticPending.value = true;
+  try {
+    const ids = await window.api.importGameTactic();
+    const keys = ids.map(id => pitchKeys[id]);
+    const slots = TACTIC_POSITIONS.filter(p => keys.includes(p.key))
+      .map(({ key, label, ...slot }) => slot);
+    if (!keys.includes('gk') || !isValidFormation(slots)) {
+      notify('The game did not return a valid in-possession shape.', 'error');
+      return;
+    }
+
+    const name = uniqueTacticName(`Game ${shapeName(slots)} · IP`);
+    state.xiCustomFormations = {
+      ...state.xiCustomFormations,
+      [name]: slots,
+    };
+    state.bestXiFormation = name;
+    editorOpen.value = false;
+    notify(`In-possession tactic imported: ${name}`, 'success');
+  } catch (error) {
+    notify(error instanceof Error ? error.message : String(error), 'error');
+  } finally {
+    gameTacticPending.value = false;
+  }
 }
 
 function openTacticBuilder(): void {
@@ -494,18 +590,28 @@ onMounted(() => {
     <header class="flex flex-wrap items-center justify-between gap-3">
       <div class="flex flex-wrap items-center gap-2">
         <h1 class="text-lg font-semibold text-slate-100">Best XI</h1>
-        <UiButton type="button" class="rounded-md bg-emerald-400 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:brightness-110"
-                 @click="autoFormation"><UiIcon name="wand" /> Auto formation</UiButton>
+        <UiButton v-if="useGoBestXi" type="button" class="border border-rose-400/50 px-3 py-1.5 text-xs text-rose-200"
+                  :disabled="checking || !fullSquad.length || !!picking" @click="autoUnavailable">
+          {{ checking ? 'Checking FM…' : 'Set Auto Unavailable' }}
+        </UiButton>
       </div>
       <div class="flex flex-wrap items-center gap-2">
+        <UiButton type="button" class="rounded-md bg-emerald-400 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:brightness-110"
+                 @click="autoFormation"><UiIcon name="wand" /> Auto formation</UiButton>
         <label class="inline-flex items-center gap-2 rounded border border-slate-600 bg-slate-900 px-2 py-1 text-xs text-slate-300">
           Min. position proficiency
           <UiInput v-model.number="state.xiProfThreshold" type="number" min="1" max="20" step="1"
                  class="w-14 rounded border border-slate-600 bg-slate-800 px-2 py-1 text-right text-slate-100" />
         </label>
         <TacticSelect v-model="formationKey" aria-label="Best XI tactic" />
+        <UiButton type="button" :disabled="gameTacticPending"
+                  class="rounded-md border border-emerald-400/60 px-2.5 py-1.5 text-xs font-semibold text-emerald-200 hover:bg-emerald-400/10 disabled:opacity-50"
+                  title="Open FM's Tactics screen and select In Possession first"
+                  @click="importGameTactic">
+          <UiIcon name="download" /> {{ gameTacticPending ? 'Reading FM…' : 'Import from FM' }}
+        </UiButton>
         <UiButton type="button" class="rounded-md bg-emerald-400 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:brightness-110"
-                @click="openTacticBuilder"><UiIcon name="plus" /> Add tactic</UiButton>
+                 @click="openTacticBuilder"><UiIcon name="plus" /> Add tactic</UiButton>
         <template v-if="isCustomFormation">
            <UiButton type="button" class="rounded-md border border-slate-600 px-2.5 py-1.5 text-xs text-slate-200 hover:border-emerald-400"
                   @click="renameCustomFormation">Rename</UiButton>
@@ -581,14 +687,30 @@ onMounted(() => {
         <span v-else class="text-xs text-slate-400">Squad: {{ xiGender === 'women' ? 'Women' : 'Men' }}</span>
       </div>
 
+     <section v-if="myClub && ignoredPlayers.length" class="flex flex-wrap items-center gap-2 rounded-lg border border-red-800 bg-red-950/40 p-3">
+       <h2 class="text-xs font-semibold text-red-300">Unavailable ({{ ignoredPlayers.length }})</h2>
+       <div v-for="player in ignoredPlayers" :key="player.id" class="inline-flex items-center gap-1 rounded border border-red-900 bg-slate-950 px-2 py-1">
+         <button type="button" class="text-xs text-rose-100 hover:text-white" @click="openPlayer(player)">
+           {{ player.name }} <span v-if="automatic[player.id]" class="text-rose-300">· {{ automatic[player.id] }}</span>
+         </button>
+         <UiButton type="button" class="text-xs text-emerald-300" :title="`Restore ${player.name}`"
+                   :aria-label="`Restore ${player.name}`" @click="restore(player.id)"><UiIcon name="plus" /></UiButton>
+       </div>
+       <UiButton type="button" class="ml-auto border border-red-400/50 px-2 text-xs text-red-300" @click="clearIgnored">Clear all</UiButton>
+     </section>
+
      <div v-if="!myClub" class="rounded-lg border border-dashed border-slate-700 px-4 py-10 text-center text-sm text-slate-400">
       Set your club in Settings to build a Best XI.
     </div>
 
        <div v-else class="w-full min-w-0 overflow-x-auto pb-2">
-        <div class="grid min-w-[1160px] grid-cols-4 gap-3">
-       <section class="flex h-[650px] min-w-0 flex-col gap-2 overflow-hidden rounded-lg border border-slate-700 bg-slate-900 p-2">
-         <h2 class="border-b border-slate-700 px-2 py-2 text-sm font-bold text-amber-300">Meta</h2>
+        <div class="grid min-w-[1160px] grid-cols-[repeat(2,minmax(0,1.55fr)_minmax(220px,1fr))] gap-3">
+       <section class="flex min-h-[650px] min-w-0 flex-col gap-2 overflow-hidden rounded-lg border border-slate-700 bg-slate-900 p-2">
+         <div class="flex items-center justify-between border-b border-slate-700 px-2 py-1">
+           <h2 class="text-sm font-bold text-amber-300">Meta</h2>
+           <UiButton v-if="useGoBestXi" class="bg-emerald-400 px-2 py-1 text-xs text-slate-950" :disabled="checking || !!picking || metaResult.filled !== 11"
+             title="Open the matching tactic in FM first" @click="pickXI('meta')">{{ picking === 'meta' ? 'Picking…' : 'Set Pick' }}</UiButton>
+         </div>
           <Pitch class="min-h-0 flex-1" :lineup="metaResult.lineup" title="Best XI" score-key="meta" @ignore="ignore" @select="openPlayer" />
           <div class="flex min-h-8 items-center justify-between gap-2 rounded-md border border-slate-600 bg-slate-950 px-2 py-1 text-xs text-slate-400">
            <span>Average XI meta score:</span>
@@ -601,19 +723,36 @@ onMounted(() => {
                          label="Remaining players · Meta" score-label="Meta" score-key="meta"
                         @ignore="ignore" @select="openPlayer" />
 
-       <section class="flex h-[650px] min-w-0 flex-col gap-2 overflow-hidden rounded-lg border border-slate-700 bg-slate-900 p-2">
-         <h2 class="border-b border-slate-700 px-2 py-2 text-sm font-bold text-amber-300">PA meta</h2>
+       <section class="flex min-h-[650px] min-w-0 flex-col gap-2 overflow-hidden rounded-lg border border-slate-700 bg-slate-900 p-2">
+         <div class="flex items-center justify-between border-b border-slate-700 px-2 py-1">
+           <h2 class="text-sm font-bold text-amber-300">Meta PA</h2>
+           <UiButton v-if="useGoBestXi" class="bg-emerald-400 px-2 py-1 text-xs text-slate-950" :disabled="checking || !!picking || paResult.filled !== 11"
+             title="Open the matching tactic in FM first" @click="pickXI('metapa')">{{ picking === 'metapa' ? 'Picking…' : 'Set Pick' }}</UiButton>
+         </div>
           <Pitch class="min-h-0 flex-1" :lineup="paResult.lineup" title="Best XI" score-key="metapa" @ignore="ignore" @select="openPlayer" />
          <div class="flex min-h-8 items-center justify-between gap-2 rounded-md border border-slate-600 bg-slate-950 px-2 py-1 text-xs text-slate-400">
-          <span>Average XI PA meta score:</span>
+           <span>Average XI Meta PA score:</span>
            <strong :class="metricValueColorClass('metapa', paResult.average)">{{ fmtMeta(paResult.average) }}</strong>
         </div>
       </section>
 
         <RemainingPlayers class="flex h-[650px] min-w-0 flex-col overflow-hidden rounded-lg border border-slate-700 bg-slate-900"
                           :players="paRemainingPlayers" :scores="paIndex" :threshold="threshold" :positions="remainingPositions"
-                          label="Remaining players · PA meta" score-label="PA meta" score-key="metapa"
-                         @ignore="ignore" @select="openPlayer" />
+                          label="Remaining players · Meta PA" score-label="Meta PA" score-key="metapa"
+                          @ignore="ignore" @select="openPlayer" />
+        <section class="col-start-1 flex min-w-0 flex-col gap-2 rounded-lg border border-slate-700 bg-slate-900 p-2">
+          <div class="flex items-center justify-between border-b border-slate-700 px-2 py-1">
+            <h2 class="text-sm font-bold text-amber-300">Lowest playing time happiness</h2>
+            <UiButton v-if="useGoBestXi" class="bg-emerald-400 px-2 py-1 text-xs text-slate-950"
+                      :disabled="!!picking || checking || happinessResult.filled !== 11" @click="pickXI('happiness')">
+              {{ picking === 'happiness' ? 'Picking…' : 'Set Pick' }}
+            </UiButton>
+          </div>
+          <Pitch v-if="happinessResult.filled" class="min-h-[540px]" :lineup="happinessResult.lineup"
+                 title="Playing time happiness" score-key="happiness" @ignore="ignore" @select="openPlayer" />
+          <p v-else class="p-3 text-xs text-slate-400">No eligible players with playing time scores. Scan your squad in FM.</p>
+          <p class="px-2 pb-1 text-xs text-slate-400">{{ happinessResult.filled }}/11 · Lower scores mean less satisfied. Meta breaks ties.</p>
+        </section>
         </div>
       </div>
 
@@ -624,21 +763,6 @@ onMounted(() => {
          Calculating Best XI…
        </div>
 
-       <section v-if="myClub && ignoredPlayers.length" class="rounded-lg border border-red-800 bg-red-950/40 p-3">
-        <div class="flex flex-wrap items-center justify-start gap-3">
-          <div class="mb-0 text-xs font-semibold text-red-300">🚫 Unavailable</div>
-          <UiButton type="button" class="rounded border border-red-400/50 px-2 py-1 text-xs font-semibold text-red-300 hover:bg-red-400/10"
-                  @click="clearIgnored">Clear all</UiButton>
-        </div>
-      <div class="flex flex-wrap gap-1.5">
-        <div v-for="player in ignoredPlayers" :key="player.id" class="inline-flex min-w-0 items-center gap-1 rounded border border-red-900 bg-slate-950 px-1.5 py-1">
-          <UiButton type="button" class="truncate text-left text-xs text-rose-100 hover:text-white"
-                  @click="openPlayer(player)">{{ player.name }}</UiButton>
-          <UiButton type="button" class="grid h-4 w-4 place-items-center rounded border border-emerald-400 bg-emerald-400/20 p-0 text-xs leading-none text-emerald-300"
-                  :title="`Restore ${player.name}`" @click="restore(player.id)"><UiIcon name="plus" /></UiButton>
-        </div>
-      </div>
-    </section>
   </div>
   <PlayerPreview v-if="state.mode === 'bestxi' && state.selected" :player="state.selected" @close="state.selected = null" />
   </div>

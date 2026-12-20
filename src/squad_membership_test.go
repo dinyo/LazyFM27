@@ -31,8 +31,8 @@ func TestLoanSquadUsesOwnerTeam(t *testing.T) {
 	if teamGroup(10) != "res" {
 		t.Fatal("U21 team type 10 must be classified as reserve")
 	}
-	if teamGroup(12) != "res" {
-		t.Fatal("U23 team type 12 must be classified as reserve")
+	if teamGroup(12) != "youth" {
+		t.Fatal("U18 team type 12 must be classified as youth")
 	}
 	if teamGroup(11) != "youth" {
 		t.Fatal("U18 team type 11 must stay in youth")
@@ -45,9 +45,8 @@ func TestLoanSquadUsesOwnerTeam(t *testing.T) {
 	}
 }
 
-func TestYouthFlagOverridesTeamType(t *testing.T) {
+func TestYouthFlagFallback(t *testing.T) {
 	player := object{
-		"teamType": 10,
 		"isYouth":  true,
 		"_domain":  object{"teamGroup": "res"},
 	}

@@ -115,7 +115,7 @@ func (a *App) ApplyDomainFilters(request object) ([]any, error) {
 	}
 	hasKnownMyPlayerTeam := false
 	for _, player := range ownPlayers {
-		if player["_domain"] != nil && asObject(player["_domain"])["teamGroup"] != nil {
+		if squadTeamGroup(player, meta) != "" {
 			hasKnownMyPlayerTeam = true
 			break
 		}
@@ -413,18 +413,15 @@ func matchesMyClub(player, meta object, myClubID float64, myClub string) bool {
 }
 
 func squadTeamGroup(player, meta object) string {
-	if player["isYouth"] == true {
-		return "youth"
-	}
 	if owner := foldDomain(stringValue(player["ownerClub"])); owner != "" &&
 		owner == foldDomain(stringValue(meta["myClub"])) && owner != foldDomain(stringValue(player["club"])) &&
 		player["ownerTeamType"] != nil {
 		return stringValue(teamGroup(player["ownerTeamType"]))
 	}
-	if group := stringValue(asObject(player["_domain"])["teamGroup"]); group != "" {
-		return group
+	if group := playerTeamGroup(player); group != nil {
+		return stringValue(group)
 	}
-	return stringValue(playerTeamGroup(player))
+	return stringValue(asObject(player["_domain"])["teamGroup"])
 }
 
 func matchesPositions(player object, filter map[string]bool, threshold float64) bool {

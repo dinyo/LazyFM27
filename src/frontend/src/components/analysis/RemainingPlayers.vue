@@ -47,7 +47,7 @@ function scoreClass(score: number | null, pos: string): string {
       <span class="rounded-full bg-slate-950 px-2 py-0.5 text-xs text-slate-400">{{ total }}</span>
     </header>
     <div class="grid grid-cols-[minmax(0,1fr)_2.5rem_3.5rem_1.75rem] gap-2 border-b border-slate-700 bg-slate-800/60 px-3 py-2 text-[10px] uppercase tracking-wide text-slate-400">
-      <span>Name</span><span class="text-center" title="Position proficiency">Prof</span><span class="text-right">{{ scoreLabel }}</span><span></span>
+      <span>Name</span><span class="text-center">Age</span><span class="text-right">{{ scoreLabel }}</span><span></span>
     </div>
     <div v-if="!groups.length" class="px-4 py-6 text-center text-xs text-slate-400">No players left to show.</div>
      <div v-else class="min-h-0 flex-1 overflow-y-auto px-3 py-2 [scrollbar-gutter:stable]">
@@ -61,7 +61,7 @@ function scoreClass(score: number | null, pos: string): string {
               :class="index % 2 ? 'bg-slate-800/30' : ''">
           <button type="button" class="min-w-0 truncate text-left text-slate-200 hover:text-emerald-300" :title="row.player.name"
                   @click="emit('select', row.player)">{{ row.player.name }}</button>
-          <span class="text-center tabular-nums text-slate-400">{{ row.proficiency ?? '–' }}</span>
+          <span class="text-center tabular-nums text-slate-400">{{ row.player.age ?? '–' }}</span>
            <span class="text-right font-medium tabular-nums" :class="scoreClass(row.score, group.pos)">
             {{ fmtMeta(row.score) }}
           </span>

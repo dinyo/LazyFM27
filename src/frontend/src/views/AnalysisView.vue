@@ -15,6 +15,7 @@ import {
 } from '../lib/analysis';
 import { XI_FORMATIONS, isValidFormation, selectedTeamGroups, type Player, type Slot } from '../lib/bestxi';
 import { fmtMoney, fmtWage, fmtDate } from '../lib/format';
+import { fmtPlayingTime } from '../lib/playing-time';
 import {
   caGrowth, clubLabel, divisionLabel, footLabel, fmtMeta, getAge, isEu, metaPaScore, metaScore,
   natsLabel, positionLabel, statusFlags, valueBefore,
@@ -306,7 +307,7 @@ function comparisonColumnDefinitions(pos: string): CompareColumn[] {
       get: (p) => p.playingTimeHappiness ?? null,
       width: 170,
       format: (_value, p) =>
-        p.playingTimeHappiness == null ? '–' : String(p.playingTimeHappinessStatus || p.playingTimeHappiness),
+        fmtPlayingTime(p.playingTimeHappiness, p.playingTimeHappinessStatus),
     },
     {
       key: 'expires',

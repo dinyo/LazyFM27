@@ -3,6 +3,7 @@
 // function per calculation instead of a generic engine.
 
 import { POS_TO_META_GROUP, fmtMeta, hasPositionProficiency, metaScore, metaPaScore, teamGroup } from './models';
+import { playingTimeScore } from './playing-time';
 
 export { POS_TO_META_GROUP, fmtMeta, hasPositionProficiency };
 
@@ -293,13 +294,13 @@ export function bestForSlot(
   allowed: string[] = slotFmPositions(s),
   threshold = 15,
 ): Candidate | null {
-  if (!p.attrs || !canPlaySlot(p, s)) return null;
+  if ((!p.attrs && !scores?.size) || !canPlaySlot(p, s)) return null;
   const hasProf = hasPositionProficiency(p);
   let best: Candidate | null = null;
   for (const pos of allowed) {
     const prof = p.posProficiency?.[pos];
     if (hasProf ? prof == null || prof < threshold : !(p.posArr || []).includes(pos)) continue;
-    const score = scores?.get(pos) ?? scoreForPosition(p, pos);
+    const score = scores ? scores.get(pos) : scoreForPosition(p, pos);
     if (score == null || !Number.isFinite(score)) continue;
     if (!best || score > best.score) best = { player: p, score, group: posMetaGroup(pos), pos };
   }
@@ -374,6 +375,30 @@ export function averageScore(result: LineupResult | null): number | null {
 
 // Coverage beats meta: a filled slot is always worth more than a higher score
 // in a slot that would otherwise be empty. Dummy columns represent vacancies.
+export function playingTimeXI(squad: Player[], formation: Slot[], meta: ScoreIndex, threshold: number): LineupResult {
+  const priorities: ScoreIndex = new Map();
+  let maxScore = 1;
+  for (const scores of meta.values()) {
+    for (const score of scores.values()) maxScore = Math.max(maxScore, Math.abs(score));
+  }
+  const scale = (2 * formation.length + 1) * maxScore;
+  for (const player of squad) {
+    const happiness = playingTimeScore(player.playingTimeHappiness);
+    const scores = meta.get(player);
+    if (happiness == null || !scores?.size) continue;
+    // A one-point difference outweighs the entire XI's Meta tie-break.
+    priorities.set(player, new Map([...scores].map(([pos, score]) =>
+      [pos, -happiness + score / scale])));
+  }
+  const result = findOptimalLineup([...priorities.keys()], formation, priorities, threshold);
+  for (const slot of result.lineup) {
+    if (slot.player) slot.score = playingTimeScore(slot.player.playingTimeHappiness)!;
+  }
+  result.score = result.lineup.reduce((sum, slot) => sum + slot.score, 0);
+  result.average = result.filled ? result.score / result.filled : null;
+  return result;
+}
+
 export function findOptimalLineup(
   squad: Player[],
   formation: Slot[],

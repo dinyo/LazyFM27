@@ -366,7 +366,7 @@ onMounted(async () => {
               : 'border-transparent text-slate-400 hover:bg-white/5 hover:text-slate-200'"
           >
             <UiIcon name="tool" class="mr-1 inline-block" />
-            Holiday &amp; Setup
+            Game Tools
           </RouterLink>
         </nav>
       </header>

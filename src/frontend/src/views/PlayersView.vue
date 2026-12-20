@@ -8,12 +8,12 @@ import DataTable from '../components/DataTable.vue';
 import type { Column } from '../components/DataTable.vue';
 import FilterSidebar from '../components/FilterSidebar.vue';
 import { trialColumn } from '../lib/interestTrial';
-import { minimumBidEstimate, minimumBidEstimateTitle } from '../lib/transferEstimate';
 import FilterChips from '../components/FilterChips.vue';
 import BulkBar from '../components/BulkBar.vue';
 import PlayerPreview from '../components/PlayerPreview.vue';
 import EmptyState from '../components/EmptyState.vue';
 import { fmtMoney, fmtWage, fmtDate } from '../lib/format';
+import { fmtPlayingTime, playingTimeScore } from '../lib/playing-time';
 import {
   natsLabel,
   positionLabel,
@@ -79,22 +79,14 @@ const columns = computed<Column[]>(() => [
   { key: 'value', label: 'Value', width: 155, align: 'right', format: (_v, row) => fmtMoney(row.value) },
   { key: 'minimumFeeReleaseClause', label: 'Minimum fee release clause', width: 190, align: 'right', format: (_v, row) => fmtMoney(row.minimumFeeReleaseClause) },
   { key: 'fee', label: 'Asking price', width: 175, align: 'right', format: (_v, row) => fmtMoney(row.fee) },
-  {
-    key: 'minimumBidEstimate',
-    label: 'Min bid',
-    width: 140,
-    align: 'right',
-    format: (_v, row) => fmtMoney(minimumBidEstimate(row)?.amount),
-    sortValue: row => minimumBidEstimate(row)?.amount ?? null,
-    title: minimumBidEstimateTitle,
-  },
   trialColumn,
   ...(props.mode === 'myplayer' ? [{
     key: 'playingTimeHappiness',
     label: 'Playing time',
     width: 170,
+    sortValue: (row: any) => playingTimeScore(row.playingTimeHappiness),
     format: (_v: unknown, row: any) =>
-      row.playingTimeHappiness == null ? '–' : String(row.playingTimeHappinessStatus || row.playingTimeHappiness),
+      fmtPlayingTime(row.playingTimeHappiness, row.playingTimeHappinessStatus),
   }] : []),
   { key: 'status', label: 'Status', width: 110, format: (_v, row) => statusFlags(row).join(', ') || '–' },
   { key: 'clubRep', label: 'Club Rep', width: 85, align: 'right', defHidden: true },

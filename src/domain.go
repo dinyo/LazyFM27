@@ -1306,20 +1306,23 @@ func teamGroup(value any) any {
 		return "first"
 	}
 	switch int(n) {
-	case 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 30:
+	case 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 30:
 		return "res"
 	}
-	if n == 11 || n >= 13 {
+	if n >= 11 {
 		return "youth"
 	}
 	return nil
 }
 
 func playerTeamGroup(player object) any {
+	if group := teamGroup(player["teamType"]); group != nil {
+		return group
+	}
 	if player["isYouth"] == true {
 		return "youth"
 	}
-	return teamGroup(player["teamType"])
+	return nil
 }
 
 func playerClubLabel(player object) string {

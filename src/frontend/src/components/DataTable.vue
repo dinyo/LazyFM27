@@ -344,7 +344,7 @@ function isNumericCol(col: Column): boolean {
   if (cached && cached.rows === props.rows) return cached.numeric;
   let numeric = false;
   for (const row of props.rows) {
-    const value = row?.[col.key];
+    const value = col.sortValue ? sortValue(row, col) : row?.[col.key];
     if (value == null) continue;
     numeric = typeof value === 'number';
     break;

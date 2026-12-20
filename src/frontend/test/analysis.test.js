@@ -22,6 +22,17 @@ registerHooks({
 globalThis.window = { api: {} };
 
 const xi = await import('../src/lib/bestxi.ts');
+test('playing time XI prioritizes unhappy eligible players and breaks ties by Meta', () => {
+  const squad = [-30, '-30', -20, -90, null].map((playingTimeHappiness, id) => ({
+    id, playingTimeHappiness, posProficiency: { GK: id === 3 ? 10 : 20 },
+  }));
+  const scores = new Map(squad.map(p => [p, new Map([['GK', p.id * 10]])]));
+  const slot = { role: 'gk', line: 'gk', side: 'C', t: 90, l: 50 };
+  const result = xi.playingTimeXI(squad, [slot], scores, 15);
+  assert.equal(result.lineup[0].player.id, 1);
+  assert.equal(result.average, -30);
+  assert.equal(xi.playingTimeXI([squad[4]], [slot], scores, 15).filled, 0);
+});
 const an = await import('../src/lib/analysis.ts');
 
 const player = (id, positions, proficiency, teamType = 0) => ({

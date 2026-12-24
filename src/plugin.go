@@ -67,6 +67,7 @@ func (a *App) pluginStatus(folder string, state object) {
 		return
 	}
 	source, target := pluginPaths(folder)
+	state["dllPath"] = target
 	if _, err := os.Stat(filepath.Join(folder, "BepInEx", "core", "BepInEx.Unity.IL2CPP.dll")); err != nil {
 		state["dllStatus"] = "27.2.1 · Loader missing"
 		state["startupError"] = "BepInEx IL2CPP is required."

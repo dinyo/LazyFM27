@@ -325,8 +325,8 @@ export const state = reactive({
 
   myTeam: 'all',
   myPlayerTeamFilter: jarr<string>('fm27ms_myplayer_team_filter', ['first']),
-  hideCapa: sread('fm27ms_hidecapa', '0') === '1',
-  hideMeta: sread('fm27ms_hidemeta', '0') === '1',
+  hideCapa: false,
+  hideMeta: false,
   genderPreference: sread('fm27ms_gender', 'both') as 'both' | 'men' | 'women',
   role: sread('fm27ms_role', ''),
   compare: [] as number[],

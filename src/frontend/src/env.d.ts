@@ -19,6 +19,7 @@ interface DumpStatus {
 interface HolidayDashboard {
   ready?: boolean;
   dllStatus?: string;
+  dllPath?: string;
   configFound?: boolean;
   installer?: boolean;
   folder: string | null;
@@ -29,6 +30,10 @@ interface HolidayDashboard {
   updateAvailable: boolean;
   payloadAvailable: boolean;
   startupError: string | null;
+}
+
+interface LocalDump {
+  name: string; size: number; stamp: string; manager: string; club: string; date: string; generated: string;
 }
 
 interface AppApi {
@@ -67,7 +72,10 @@ interface AppApi {
   loadGameShortlist(): Promise<{ ok: boolean; ids?: number[]; gameVersion?: string | null; error?: string }>;
   goToPlayerScreen(id: number): Promise<{ ok: boolean }>;
   fmStatus(): Promise<{ running: boolean }>;
-  diagnostics(): Promise<string>;
+  openDataFolder(): Promise<void>;
+  listDumps(): Promise<LocalDump[]>;
+  deleteDump(name: string, stamp: string): Promise<void>;
+  useDump(name: string, stamp: string): Promise<void>;
   clearData(): Promise<{ ok: boolean; removed?: string[]; error?: string }>;
   scanConfig(): Promise<{ db: string }>;
   setScanConfig(db: string): Promise<{ db: string }>;

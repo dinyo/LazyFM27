@@ -177,6 +177,22 @@ func (a *App) publishScan(path string) error {
 	if err != nil {
 		return err
 	}
+	if err := validateScan(data); err != nil {
+		return err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if err := a.archiveDump(); err != nil {
+		return err
+	}
+	if err := writeLocal(filepath.Join(a.dataDir, "dump.json"), data); err != nil {
+		return err
+	}
+	a.dumpRevision++
+	return nil
+}
+
+func validateScan(data []byte) error {
 	var dump struct {
 		Complete bool `json:"complete"`
 		Meta     struct {
@@ -201,18 +217,7 @@ func (a *App) publishScan(path string) error {
 			return errors.New("scouting scan is missing records; previous data kept")
 		}
 	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if err := writeLocal(filepath.Join(a.dataDir, "dump.json"), data); err != nil {
-		return err
-	}
-	a.dumpRevision++
 	return nil
-}
-
-func (a *App) Diagnostics() string {
-	data, _ := os.ReadFile(filepath.Join(a.dataDir, "diagnostics.txt"))
-	return "LazyFM27 Wails: local scouting dump\n\n" + string(data)
 }
 
 func (a *App) ClearData() (object, error) {
@@ -223,7 +228,18 @@ func (a *App) ClearData() (object, error) {
 	a.historyMu.Lock()
 	defer a.historyMu.Unlock()
 	a.historyCache = nil
-	a.dumpRevision++
+	a.invalidateDump()
+	files, err := os.ReadDir(a.dataDir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	for _, file := range files {
+		if file.Type().IsRegular() && archiveName.MatchString(file.Name()) {
+			if err := removeLocal(filepath.Join(a.dataDir, file.Name())); err != nil {
+				return nil, err
+			}
+		}
+	}
 	for _, name := range []string{"dump.json", "status.json", "dump.json.tmp"} {
 		if err := removeLocal(filepath.Join(a.dataDir, "scout", name)); err != nil {
 			return nil, err

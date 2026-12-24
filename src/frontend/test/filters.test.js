@@ -237,6 +237,7 @@ test('Meta and PA Meta distinguish blank bounds from zero', () => {
 
 test('meta range follows the selected show-meta position, not the best position', () => {
   const attrs = Object.fromEntries(Object.keys(models.ATTR_LABEL).map((key) => [key, 12]));
+  attrs.JumpingReach = 18;
   const p1 = {
     id: 1,
     name: 'Player 1',

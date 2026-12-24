@@ -2,7 +2,7 @@
 // Ported from the compact legacy scripts 09-best-xi.js, keeping one small
 // function per calculation instead of a generic engine.
 
-import { POS_TO_META_GROUP, fmtMeta, hasPositionProficiency, metaScore, metaPaScore, teamGroup } from './models';
+import { POS_TO_META_GROUP, positionGroup, fmtMeta, hasPositionProficiency, metaScore, metaPaScore, teamGroup } from './models';
 import { playingTimeScore } from './playing-time';
 
 export { POS_TO_META_GROUP, fmtMeta, hasPositionProficiency };
@@ -65,7 +65,7 @@ export const POS_ORDER = [
 ] as const;
 
 export function posMetaGroup(pos: string): string | null {
-  return POS_TO_META_GROUP[pos] ?? null;
+  return positionGroup(pos) ?? null;
 }
 
 const slot = (role: string, line: string, side: string, t: number, l: number): Slot => ({ role, line, side, t, l });

@@ -335,7 +335,7 @@ func (a *App) SetDomainHistory(data object) (object, error) {
 
 func metaDomainPatch(domain object) object {
 	keys := []string{
-		"meta", "metaPosition", "metaGroup", "metaByPosition", "metaPa", "metaPaGroup", "metaPaByPosition",
+		"meta", "metaPosition", "metaGroup", "metaGroupByPosition", "metaByPosition", "metaPa", "metaPaGroup", "metaPaByPosition",
 	}
 	patch := object{}
 	for _, key := range keys {
@@ -616,6 +616,16 @@ func (context *domainEnrichmentContext) cacheExpirations(groups ...[]object) {
 	}
 }
 
+func (preset *metaPreset) positionGroup(pos string) string {
+	if pos == "AMC" && preset.coefficients["AMC"] != nil {
+		return "AMC"
+	}
+	if (pos == "WBL" || pos == "WBR") && preset.coefficients["WB"] != nil {
+		return "WB"
+	}
+	return metaGroupByPosition[pos]
+}
+
 func enrichPlayer(player object, preset *metaPreset, meta object) {
 	enrichPlayerWithContext(player, preset, newDomainEnrichmentContext(meta))
 }
@@ -636,7 +646,7 @@ func enrichPlayerWithContext(player object, preset *metaPreset, context domainEn
 	}
 	scoresByGroup := make(map[string]groupScores)
 	for _, pos := range positions {
-		groupName := metaGroupByPosition[pos]
+		groupName := preset.positionGroup(pos)
 		if groupName == "" {
 			continue
 		}
@@ -653,7 +663,7 @@ func enrichPlayerWithContext(player object, preset *metaPreset, context domainEn
 	}
 	proficiency := asObject(player["posProficiency"])
 	for _, pos := range positions {
-		groupName := metaGroupByPosition[pos]
+		groupName := preset.positionGroup(pos)
 		if groupName == "" {
 			continue
 		}
@@ -725,7 +735,7 @@ func populatePlayerDetails(player object, preset *metaPreset, domain object) {
 	rows := []any{}
 	paRows := []any{}
 	for _, pos := range positions {
-		group := metaGroupByPosition[pos]
+		group := preset.positionGroup(pos)
 		if group == "" {
 			continue
 		}
@@ -1067,6 +1077,9 @@ func compileMetaPreset(data object) (*metaPreset, error) {
 		result.scoreAttributes[group] = scoreAttributes
 
 		segments := asSlice(profTest["segments"])
+		if custom := asSlice(asObject(profTest["by_group"])[group]); len(custom) > 0 {
+			segments = custom
+		}
 		if len(segments) > 0 {
 			for _, rawSegment := range segments {
 				segment := asObject(rawSegment)
@@ -1465,7 +1478,7 @@ func projectPlayerAttrsForScoring(player object, ageValue any, positions []strin
 
 func isScoredPlayerAttribute(attr string, positions []string, preset *metaPreset) bool {
 	for _, position := range positions {
-		if preset.scoreAttributes[metaGroupByPosition[position]][attr] {
+		if preset.scoreAttributes[preset.positionGroup(position)][attr] {
 			return true
 		}
 	}

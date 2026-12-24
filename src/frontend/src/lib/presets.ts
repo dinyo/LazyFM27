@@ -26,6 +26,7 @@ export type PresetData = {
     to?: number;
     range?: number;
     segments?: WeightSegment[];
+    by_group?: Record<string, WeightSegment[]>;
   };
   attr_test_ranges?: Record<string, number>;
   position_weights: Record<string, Record<string, number | WeightSegment[]>>;
@@ -66,12 +67,19 @@ export const builtIns: BuiltIn[] = [
 export const directPreset = asPreset(direct);
 
 const STORAGE_KEY = 'fm27ms_meta_preset';
+// Fingerprints of shipped JSON versions. Edited copies can share their name.
+function originalMatchLab(raw: string): boolean {
+  if (raw.length !== 5979 && raw.length !== 9936) return false;
+  let hash = 0;
+  for (const c of raw) hash = (31 * hash + c.charCodeAt(0)) | 0;
+  return hash === 836320195 || hash === 411251214;
+}
 function readStored(): PresetData | null {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<PresetData>;
-    if (parsed?.name === 'FM27 Meta v2') {
+    if (parsed?.name === 'FM27 Meta v2' || (parsed?.name === matchLab.name && originalMatchLab(raw))) {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(matchLab));
       return matchLab;
     }
@@ -136,12 +144,12 @@ export function initPresets(): void {
 /** Pairwise synergy bonus from the active preset (clamped, saturating between from and to). */
 export function synergyBonus(p: { attrs?: Record<string, number>; _metaGroup?: string | null }): number {
   const domain = (p as any)?._domain;
-  const domainGroup = domain?.metaGroup ?? (p as any)?._metaGroup;
-  const domainBonus = domain?.synergyByGroup?.[domainGroup];
+  const group = models.metaGroup(p);
+  if (!group) return 0;
+  const domainBonus = domain?.synergyByGroup?.[group];
   if (Number.isFinite(domainBonus)) return domainBonus;
   if (domain) return 0;
-  const group = p?._metaGroup;
-  const list = group ? current.data.synergies?.[group] : null;
+  const list = current.data.synergies?.[group];
   if (!Array.isArray(list) || !p?.attrs) return 0;
   let total = 0;
   for (const s of list) {

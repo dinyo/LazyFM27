@@ -7,7 +7,7 @@ const st = { Acceleration: .20, Pace: .21, JumpingReach: .19, Stamina: .07, Anti
 const am = { Acceleration: .15, Pace: .17, JumpingReach: .10, Stamina: .10, Anticipation: .07, Balance: .03, Dribbling: .07, Concentration: .03, Vision: .01, Strength: .02 + .6 * (.19 - .06), Finishing: .6 * .09 };
 const dm = { Acceleration: .15, Pace: .12, JumpingReach: .06, Stamina: .09, Anticipation: .07, Balance: .04, Dribbling: .02, Concentration: .02, Vision: .05, Strength: .04 };
 const fb = { Acceleration: .17, Pace: .17, JumpingReach: .08, Stamina: .10, Anticipation: .07, Balance: .06, Dribbling: .08, Concentration: .07, Strength: .02 };
-const dc = { Acceleration: .20, Pace: .13, JumpingReach: .32, Stamina: .08, Anticipation: .10, Balance: .10, Dribbling: .03, Concentration: .05, Strength: .04 };
+const dc = { Acceleration: .20, Pace: .13, JumpingReach: .32, Stamina: .08, Anticipation: .10, Balance: .10, Dribbling: .03, Concentration: .05, Vision: .03, Strength: .04 };
 // Keeper points, since xPts misses saves.
 const gk = { Agility: .58, Reflexes: .50, AerialReach: .16, Acceleration: .16, Determination: .12, Handling: .05 };
 
@@ -20,7 +20,6 @@ function average(a: Profile, b: Profile): Profile {
 const curves: Record<string, [number, number, number]> = {
   Acceleration: [11, .082, .049],
   Pace: [13, .073, .038],
-  JumpingReach: [9, .019, .047],
   Stamina: [4, .092, .026],
 };
 function curve(rate: number, [knee, low, high]: number[]): WeightSegment[] {
@@ -34,17 +33,25 @@ function curve(rate: number, [knee, low, high]: number[]): WeightSegment[] {
 const baseline = 8;
 const weights: PresetData['position_weights'] = {};
 const scales: Record<string, number> = {};
-// Study 17: approximate own-position cost per player over five levels.
-const proficiency = .10 * 38 / 10 / 2;
-const profiles = { GK: gk, DC: dc, FB: fb, DM: dm, MC: average(dm, am), WM: average(fb, am), AM: am, ST: st };
+// Catenaccio: retain proxies for unpublished attributes.
+const amc = { ...am, Acceleration: .21, Pace: .24, JumpingReach: .13, Stamina: .09, Balance: .07, Dribbling: .10, Finishing: .6 * .12 };
+const wb = { ...fb, Acceleration: .14, Pace: .13, JumpingReach: .09, Stamina: .08, Anticipation: .03, Balance: .02, Dribbling: .09 };
+const profiles = { GK: gk, DC: dc, FB: fb, WB: wb, DM: dm, MC: average(dm, amc), WM: average(dm, am), AM: am, AMC: amc, ST: st };
+const synergies: NonNullable<PresetData['synergies']> = {};
+// Approximate pooled curvature, preserving each group's mean slope over 8–17.
+function jumping(rate: number): WeightSegment[] {
+  const value = (v: number) => rate * Math.max(0, v - 7) ** 2 / 11;
+  return [17, 14, 11, 9, 7, 1].map((from, i, levels) => {
+    const to = levels[i - 1] ?? 20;
+    return { from, to, pts: value(to) - value(from) };
+  });
+}
 for (const [group, profile] of Object.entries(profiles)) {
-  // Study 21: 20 -> 15 costs a keeper ~0.18 goals per match. Encode
-  // the different proficiency rate using the preset's group divisor.
   const keeper = group === 'GK';
-  const factor = keeper ? proficiency / (.18 * 38 * .6) : 1;
   const row: PresetData['position_weights'][string] = {};
   for (const [attr, rate] of Object.entries(profile)) {
-    row[attr] = !keeper && curves[attr] ? curve(rate, curves[attr]) : rate * (20 - baseline) * factor;
+    row[attr] = attr === 'JumpingReach' ? jumping(rate)
+      : !keeper && curves[attr] ? curve(rate, curves[attr]) : rate * (20 - baseline);
   }
   // Studies 11/12: approximate squad effects per player. Work Rate
   // flattens at 9; interpolate the low Pressure penalty up to baseline.
@@ -55,13 +62,17 @@ for (const [group, profile] of Object.entries(profiles)) {
   ];
   row.Pressure = [
     { from: baseline, to: 20, pts: 0 },
-    { from: 1, to: baseline, pts: .15 * 38 / 11 * factor },
+    { from: 1, to: baseline, pts: .15 * 38 / 11 },
   ];
   weights[group] = row;
-  const maximum = Object.values(row).reduce<number>((sum, weight) => sum + (typeof weight === 'number'
-    ? weight
-    : weight.reduce((total, s) => total + s.pts * Math.max(0, s.to - Math.max(baseline, s.from)) / (s.to - s.from), 0)), 0);
-  scales[group] = maximum / 100;
+  const gain = (w: number | WeightSegment[], v: number) => typeof w === 'number'
+    ? w * (v - baseline) / (20 - baseline)
+    : w.reduce((sum, s) => sum + s.pts * Math.max(0, Math.min(v, s.to) - Math.max(baseline, s.from)) / (s.to - s.from), 0);
+  const maximum = Object.values(row).reduce<number>((sum, w) => sum + gain(w, 20), 0);
+  // Calibrate +5/+5 from baseline, using the weaker attribute for progress.
+  const bonus = keeper ? 0 : .07 * (gain(row.Pace, 13) + gain(row.Acceleration, 13)) * 12 / 5;
+  scales[group] = (maximum + bonus) / 100;
+  if (!keeper) synergies[group] = [{ attributes: ['Pace', 'Acceleration'], from: baseline, to: 20, points: bonus / scales[group] }];
 }
 
 export default {
@@ -69,7 +80,16 @@ export default {
   baseline,
   ignore_zero_attributes: true,
   proficiency_baseline: 20,
-  proficiency_test: { points: proficiency, range: 5 },
+  // Studies 17 and 21. Extrapolate below 10, the lowest measured level.
+  proficiency_test: {
+    segments: [{ from: 10, to: 20, pts: .38 }, { from: 1, to: 10, pts: .38 * 2 * .9 }],
+    by_group: { GK: [
+      { from: 15, to: 20, pts: .18 * 38 * .6 },
+      { from: 10, to: 15, pts: (.69 - .18) * 38 * .6 },
+      { from: 1, to: 10, pts: (.69 - .18) * 38 * .6 * 9 / 5 },
+    ] },
+  },
+  synergies,
   group_scale: scales,
   position_weights: weights,
 } satisfies PresetData;

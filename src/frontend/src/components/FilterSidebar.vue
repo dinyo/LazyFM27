@@ -12,7 +12,6 @@ import { state, applyFilters, loadHistory, savedMetaBounds } from '../stores/sta
 import {
   META_POSITIONS,
   normalizeMetaPosition,
-  POS_TO_META_GROUP,
   staffRoleKeys,
 } from '../lib/models';
 
@@ -366,7 +365,7 @@ const savedFilterOptions = computed(() => [
 ]);
 const metaPositionOptions = computed(() => [
   { value: '', label: 'Highest proficiency' },
-  ...META_POSITIONS.map((pos) => ({ value: pos, label: `${pos} — ${POS_TO_META_GROUP[pos]}` })),
+  ...META_POSITIONS.map((pos) => ({ value: pos, label: pos })),
 ]);
 const staffRoleOptions = computed(() => [
   { value: '', label: 'All' },

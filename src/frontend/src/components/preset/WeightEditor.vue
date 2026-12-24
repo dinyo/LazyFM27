@@ -87,8 +87,17 @@ function apply() { applyPreset(draft.value, 'custom'); emit('update:open', false
 
         <div class="flex items-center gap-3 border-b border-slate-800 px-5 py-2">
           <label class="flex items-center gap-1.5 text-xs text-slate-400">
-            Proficiency points
-            <UiInput type="number" step="0.5" :model-value="prof.points ?? 6" class="w-16 rounded border border-slate-700 bg-slate-950 px-1 py-0.5 text-slate-200" @update:model-value="prof.points = Number($event)" />
+            <template v-if="prof.segments?.length">
+              Proficiency points
+              <label v-for="segment in prof.by_group?.[tab] ?? prof.segments" :key="segment.from">
+                {{ segment.from }}–{{ segment.to }}
+                <UiInput v-model.number="segment.pts" type="number" step="any" class="w-20" />
+              </label>
+            </template>
+            <template v-else>
+              Proficiency points
+              <UiInput type="number" step="0.5" :model-value="prof.points ?? 6" class="w-16 rounded border border-slate-700 bg-slate-950 px-1 py-0.5 text-slate-200" @update:model-value="prof.points = Number($event)" />
+            </template>
           </label>
           <UiButton v-if="tab !== 'GK'" class="ml-auto rounded border border-slate-700 px-2 py-1 text-xs text-slate-400 hover:text-sky-300" @click="copyToOutfield">Copy to outfield</UiButton>
         </div>

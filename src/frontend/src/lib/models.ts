@@ -1242,6 +1242,8 @@ export function normalizeMetaPosition(value: unknown): string | null {
   return pos && META_POSITIONS.includes(pos) ? pos : null;
 }
 const META_GROUP_LABEL: Record<string, string> = {
+  AMC: 'AMC',
+  WB: 'WB',
   GK: 'GK',
   DC: 'DC',
   FB: 'FB',
@@ -1327,8 +1329,9 @@ export function applyMetaPreset(data: any): void {
       }
     }
     coeffs[g] = gCoeffs;
-    if (profTest.segments?.length) {
-      coeff_prof[g] = [...profTest.segments]
+    const segments = profTest.by_group?.[g] ?? profTest.segments;
+    if (segments?.length) {
+      coeff_prof[g] = [...segments]
         .sort((a: any, b: any) => b.from - a.from)
         .map((seg: any) => {
           const from = seg.from ?? 1;
@@ -1512,6 +1515,13 @@ function rawMetaByGroup(p: any, attrs: Record<string, number>, only?: Set<string
   return out;
 }
 
+export function positionGroup(pos: string): string {
+  const groups = getPreset().coeffs;
+  if (pos === 'AMC' && groups.AMC) return 'AMC';
+  if ((pos === 'WBL' || pos === 'WBR') && groups.WB) return 'WB';
+  return POS_TO_META_GROUP[pos];
+}
+
 export interface PositionScore {
   pos: string;
   group: string;
@@ -1541,7 +1551,7 @@ export function metaScoresByPosition(p: any, attrs: Record<string, number> | nul
   // Only score the groups these positions map to (usually 1–2, not all 8).
   const groups = new Set<string>();
   for (const [pos] of entries) {
-    const group = POS_TO_META_GROUP[pos];
+    const group = positionGroup(pos);
     if (group) groups.add(group);
   }
   const raw = rawMetaByGroup(p, attrs, groups);
@@ -1550,7 +1560,7 @@ export function metaScoresByPosition(p: any, attrs: Record<string, number> | nul
     .map(([pos, prof]) => {
       if (seen.has(pos)) return null;
       seen.add(pos);
-      const group = POS_TO_META_GROUP[pos];
+      const group = positionGroup(pos);
       const meta = raw[group];
       if (!group || meta == null) return null;
       let effectiveMeta: number;

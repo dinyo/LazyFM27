@@ -7,6 +7,7 @@ import { state, loadGameShortlist, saveShortlist } from '../stores/state';
 import DataTable from '../components/DataTable.vue';
 import type { Column } from '../components/DataTable.vue';
 import FilterSidebar from '../components/FilterSidebar.vue';
+import FilterChips from '../components/FilterChips.vue';
 import GetInterest from '../components/GetInterest.vue';
 import PlayerPreview from '../components/PlayerPreview.vue';
 import PreviewToggle from '../components/PreviewToggle.vue';
@@ -190,7 +191,7 @@ onUnmounted(() => window.clearTimeout(noticeTimer));
       <GetInterest :selected-ids="selectedIds" />
       <UiButton class="hover:bg-white/5" :loading="fileAction === 'export'" :disabled="!selectedIds.size || !!fileAction || loadingGameShortlist" @click="exportFmf()">Export selected</UiButton>
       <UiButton class="hover:bg-white/5" :loading="fileAction === 'export'" :disabled="!state.shortlist.size || !!fileAction || loadingGameShortlist" @click="exportFmf([...state.shortlist])">Export all</UiButton>
-      <UiButton class="hover:bg-white/5" :loading="fileAction === 'import'" :disabled="!!fileAction || loadingGameShortlist" @click="importFmf">Import .fmf</UiButton>
+      <UiButton title="FMF compatibility is unverified. Back up your shortlist before importing or exporting." class="hover:bg-white/5" :loading="fileAction === 'import'" :disabled="!!fileAction || loadingGameShortlist" @click="importFmf">Import .fmf</UiButton>
       <UiButton v-if="wailsHost" class="hover:bg-white/5" :loading="loadingGameShortlist" :disabled="!!fileAction" @click="loadFromGame">
         {{ loadingGameShortlist ? 'Loading game shortlist…' : 'Load from game' }}
       </UiButton>
@@ -207,6 +208,7 @@ onUnmounted(() => window.clearTimeout(noticeTimer));
       </div>
       <div class="flex min-h-0 min-w-0 flex-1 gap-3">
         <div class="flex min-h-0 min-w-0 flex-1 flex-col gap-2">
+          <FilterChips />
           <EmptyState v-if="!rows.length" message="No shortlisted players match these filters." />
           <DataTable
             v-else

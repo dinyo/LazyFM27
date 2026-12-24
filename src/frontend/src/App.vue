@@ -287,7 +287,7 @@ onMounted(async () => {
               <span v-if="!installer" class="text-[10px] text-slate-400">ver {{ version }}</span>
             </div>
           </div>
-          <template v-if="wailsHost">
+          <template v-if="wailsHost && !ready && (setup || setupError)">
             <input aria-label="Game folder" readonly :title="setup?.folder ?? ''" :value="setup?.folder ?? ''" placeholder="Select the folder containing fm.exe" class="min-w-48 flex-1 rounded-md border border-slate-700 bg-slate-950 px-3 py-2 text-xs" />
             <UiButton :disabled="configuring || busy" @click="checkSetup(holiday.browse)">Browse…</UiButton>
             <span role="status" class="text-xs font-semibold" :class="ready ? 'text-emerald-300' : 'text-amber-300'">{{ setup?.dllStatus ?? 'Checking DLL…' }}</span>
@@ -373,7 +373,8 @@ onMounted(async () => {
         </nav>
       </header>
 
-      <main v-if="!ready" class="m-auto max-w-lg p-8 text-center">
+      <main v-if="wailsHost && !setup && !setupError" class="m-auto p-8 text-sm text-slate-400" role="status">Checking game setup…</main>
+      <main v-else-if="!ready" class="m-auto max-w-lg p-8 text-center">
         <h1 class="mb-3 text-xl font-semibold">Game setup required</h1>
         <p class="text-sm text-slate-400">{{ setup?.startupError || 'Choose the Football Manager 27 folder above. All features require a compatible LazyFM27 DLL.' }}</p>
       </main>
@@ -381,7 +382,21 @@ onMounted(async () => {
         <!-- Cache views so navigation never discards the current data/filter context. -->
         <RouterView v-slot="{ Component }">
           <KeepAlive>
-            <component :is="Component" />
+            <component :is="Component">
+              <template #gameSetup>
+                <section v-if="wailsHost" class="space-y-3 rounded-xl border border-slate-700/60 bg-slate-800/30 p-4 text-xs">
+                  <div class="flex items-center justify-between gap-3">
+                    <h3 class="font-bold uppercase tracking-wider text-slate-400">Game &amp; plugin</h3>
+                    <span class="text-emerald-300">{{ setup?.dllStatus }}</span>
+                  </div>
+                  <div class="flex items-center gap-2">
+                    <input aria-label="Game folder" readonly :title="setup?.folder ?? ''" :value="setup?.folder ?? ''" class="min-w-0 flex-1 rounded-md border border-slate-700 bg-slate-950 px-3 py-2" />
+                    <UiButton :disabled="configuring || busy" @click="checkSetup(holiday.browse)">Browse…</UiButton>
+                  </div>
+                  <p class="break-all text-slate-400">{{ setup?.dllPath }}</p>
+                </section>
+              </template>
+            </component>
           </KeepAlive>
         </RouterView>
       </main>

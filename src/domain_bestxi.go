@@ -340,6 +340,14 @@ func calculateDomainLineup(
 	return &domainLineupResult{Lineup: lineup, Score: score, Average: average, Filled: filled}, nil
 }
 
+func playerMetaGroup(player object, pos string) string {
+	groups := asObject(asObject(player["_domain"])["metaGroupByPosition"])
+	if group := stringValue(groups[pos]); group != "" {
+		return group
+	}
+	return metaGroupByPosition[pos]
+}
+
 func bestDomainCandidate(
 	player object,
 	slot domainSlot,
@@ -369,7 +377,7 @@ func bestDomainCandidate(
 			continue
 		}
 		if !found || score > best.score {
-			best = domainCandidate{player: player, score: score, group: metaGroupByPosition[pos], pos: pos}
+			best = domainCandidate{player: player, score: score, group: playerMetaGroup(player, pos), pos: pos}
 			found = true
 		}
 	}
@@ -597,7 +605,7 @@ func remainingDomainPlayers(
 				score = value
 			}
 			groups[pos] = append(groups[pos], object{
-				"playerId": player["id"], "pos": pos, "group": metaGroupByPosition[pos],
+				"playerId": player["id"], "pos": pos, "group": playerMetaGroup(player, pos),
 				"proficiency": prof, "score": score,
 			})
 		}

@@ -26,10 +26,32 @@ const { default: matchLab } = await import('../src/presets/match_lab.ts');
 
 test('Match Lab defaults to baseline 8 and a natural-position maximum of 100', () => {
   freshState();
-  for (const pos of ['GK', 'DC', 'DL', 'DM', 'MC', 'ML', 'AMR', 'ST']) {
+  for (const pos of m.META_POSITIONS) {
     const score = value => m.metaScore({ posArr: [pos], attrs: attrs(value), pressure: value });
     assert.equal(score(8), 0);
     assert.ok(Math.abs(score(20) - 100) < 1e-6, pos);
+  }
+});
+
+test('Match Lab separates AMC and wing-backs and calibrates paired speed and proficiency', () => {
+  freshState();
+  m.applyMetaPreset(matchLab);
+  const score = (pos, prof, extra = {}) => m.metaScore({ posProficiency: { [pos]: prof }, attrs: attrs(8, extra) });
+  assert.equal(m.positionGroup('AMC'), 'AMC');
+  assert.equal(m.positionGroup('AMR'), 'AM');
+  assert.equal(m.positionGroup('WBR'), 'WB');
+  assert.equal(m.positionGroup('DR'), 'FB');
+  const single = score('ST', 20, { Pace: 13 }) + score('ST', 20, { Acceleration: 13 });
+  assert.ok(Math.abs(score('ST', 20, { Pace: 13, Acceleration: 13 }) - single * 1.07) < 1e-8);
+  assert.ok(Math.abs(score('MC', 16) + score('MC', 14) - 2 * score('MC', 15)) < 1e-8);
+  assert.ok(Math.abs(score('GK', 10) / score('GK', 15) - .69 / .18) < 1e-8);
+});
+
+test('Match Lab includes DC Vision and estimates wide midfield from Gegenpress DM and AM', () => {
+  const { DC, WM, DM, AM } = matchLab.position_weights;
+  assert.equal(DC.Vision, .03 * 12);
+  for (const key of ['Vision', 'Dribbling', 'Anticipation', 'Concentration']) {
+    assert.ok(Math.abs(WM[key] - (DM[key] + AM[key]) / 2) < 1e-10, key);
   }
 });
 
@@ -39,6 +61,7 @@ test('Match Lab uses study curves, ignores unknown Vision and keeps negative sco
   const score = extra => m.metaScore({ posArr: ['AMR'], attrs: attrs(8, extra) });
   const gain = (key, from) => score({ [key]: from + 1 }) - score({ [key]: from });
   assert.ok(gain('JumpingReach', 10) > gain('JumpingReach', 6));
+  assert.ok(gain('JumpingReach', 16) > gain('JumpingReach', 10));
   assert.ok(gain('Pace', 10) > gain('Pace', 14));
   assert.ok(gain('Stamina', 2) > gain('Stamina', 5));
   assert.equal(gain('WorkRate', 9), 0);

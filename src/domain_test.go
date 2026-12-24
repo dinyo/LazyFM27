@@ -5,6 +5,30 @@ import (
 	"testing"
 )
 
+func TestMatchLabGroupOverrides(t *testing.T) {
+	weights := object{"Pace": 12}
+	preset, err := compileMetaPreset(object{
+		"baseline": 8,
+		"position_weights": object{"GK": weights, "WB": weights, "AMC": weights},
+		"group_scale":      object{"GK": 1, "WB": 1, "AMC": 1},
+		"proficiency_test": object{
+			"segments": []any{object{"from": 10, "to": 20, "pts": .38}},
+			"by_group": object{"GK": []any{object{"from": 15, "to": 20, "pts": 4.104}}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	player := object{"attrs": object{"Pace": 8}, "posProficiency": object{"GK": 15, "WBL": 15, "AMC": 15}}
+	enrichPlayer(player, preset, object{})
+	scores := asObject(metaDomainPatch(asObject(player["_domain"]))["metaByPosition"])
+	for pos, want := range map[string]float64{"GK": -4.104, "AMC": -.19, "WBL": -.19} {
+		if got, ok := domainNumber(scores[pos]); !ok || math.Abs(got-want) > 1e-8 {
+			t.Fatalf("%s: got %v, want %v", pos, scores[pos], want)
+		}
+	}
+}
+
 func TestMatchLabSkipsUnknownAttributes(t *testing.T) {
 	preset, err := compileMetaPreset(object{
 		"baseline": 8, "ignore_zero_attributes": true,

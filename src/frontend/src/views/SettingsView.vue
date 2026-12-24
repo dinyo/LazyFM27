@@ -3,11 +3,9 @@ import UiButton from '../components/ui/UiButton.vue';
 import UiInput from '../components/ui/UiInput.vue';
 import UiIcon from '../components/ui/UiIcon.vue';
 import UiSelect from '../components/ui/UiSelect.vue';
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, onActivated, onMounted, ref, watch } from 'vue';
 import { Dialog } from '@vase-ui/vue/dialog';
 import { Select } from '@vase-ui/vue/select';
-import { Switch } from '@vase-ui/vue/switch';
-import { Tooltip } from '@vase-ui/vue/tooltip';
 import { state, applyFilters } from '../stores/state';
 import PresetPanel from '../components/preset/PresetPanel.vue';
 import { DEFAULT_FONT_SIZE, MAX_FONT_SIZE, MIN_FONT_SIZE, loadFontSize, saveFontSize } from '../lib/fontSize';
@@ -23,8 +21,6 @@ function commitFontSize(): void {
 }
 const currency = computed({ get: () => state.cur, set: (v: string) => { state.cur = v; persist('fm27ms_cur', v); } });
 const wagePer = computed({ get: () => state.wagePer, set: (v: string) => { state.wagePer = v; persist('fm27ms_wageper', v); } });
-const hideCapa = computed({ get: () => state.hideCapa, set: (v: boolean) => { state.hideCapa = v; persist('fm27ms_hidecapa', v ? '1' : '0'); } });
-const hideMeta = computed({ get: () => state.hideMeta, set: (v: boolean) => { state.hideMeta = v; persist('fm27ms_hidemeta', v ? '1' : '0'); } });
 const genderPreference = computed({
   get: () => state.genderPreference,
   set: (value: 'both' | 'men' | 'women') => {
@@ -73,8 +69,8 @@ async function clearAll() {
   try {
     const r = await window.api.clearData();
     if (!r?.ok) throw new Error('The clear request was not accepted');
-    clearNote.value = 'All local data was cleared. Reload the app to start fresh.';
     confirmOpen.value = false;
+    window.location.reload();
   } catch (e) {
     clearNote.value = `Could not clear data: ${e instanceof Error ? e.message : String(e)}`;
   } finally {
@@ -82,23 +78,56 @@ async function clearAll() {
   }
 }
 
-const diag = ref('');
-const diagBusy = ref(false);
-async function runDiag() {
-  diagBusy.value = true;
-  try { diag.value = await window.api.diagnostics(); }
-  catch (e) { diag.value = `Diagnostics unavailable: ${e instanceof Error ? e.message : String(e)}`; }
-  finally { diagBusy.value = false; }
-}
-const summary = ref('');
-onMounted(async () => {
+const dataDir = ref('');
+const dumps = ref<LocalDump[]>([]);
+const dataError = ref('');
+const deleting = ref('');
+async function refreshDumps() {
+  if (!wailsHost) return;
   try {
-    const [s, fm] = await Promise.all([window.api.status(), window.api.fmStatus()]);
-    summary.value = `Data: ${s?.dataDir || 'unknown'} · Dump: ${s?.hasDump ? 'present' : 'none'} · FM27: ${fm?.running ? 'running' : 'not running'}`;
-  } catch {
-    summary.value = 'Application status is unavailable right now.';
+    const [status, rows] = await Promise.all([window.api.status(), window.api.listDumps()]);
+    dataDir.value = status.dataDir;
+    dumps.value = rows;
+    dataError.value = '';
+  } catch (e) { dataError.value = String(e); }
+}
+onActivated(refreshDumps);
+watch(() => state.meta.generated, refreshDumps);
+async function openFolder() {
+  try { await window.api.openDataFolder(); }
+  catch (e) { dataError.value = String(e); }
+}
+async function deleteDump(row: LocalDump) {
+  const current = row.name === 'dump.json';
+  const label = [row.manager, row.club, row.date, row.generated].filter(Boolean).join(' · ') || row.name;
+  if (!window.confirm(`Delete local snapshot ${label}?\n${current ? 'The app will reload. ' : ''}Your FM save, shortlist and history will stay intact. This cannot be undone.`)) return;
+  deleting.value = row.name;
+  try {
+    await window.api.deleteDump(row.name, row.stamp);
+    if (current) window.location.reload();
+    else await refreshDumps();
+  } catch (e) {
+    await refreshDumps();
+    dataError.value = String(e);
+  } finally {
+    deleting.value = '';
   }
-});
+}
+async function useDump(row: LocalDump) {
+  if (row.name === 'dump.json') return;
+  const label = [row.manager, row.club, row.date].filter(Boolean).join(' · ') || row.name;
+  if (!window.confirm(`Load local snapshot ${label} as the active career? The current snapshot will be kept in the list.`)) return;
+  deleting.value = row.name;
+  try {
+    await window.api.useDump(row.name, row.stamp);
+    window.location.reload();
+  } catch (e) {
+    await refreshDumps();
+    dataError.value = String(e);
+  } finally {
+    deleting.value = '';
+  }
+}
 </script>
 
 <template>
@@ -108,6 +137,7 @@ onMounted(async () => {
         <h2 class="text-xl font-bold text-slate-100">Settings</h2>
         <p class="mt-1 text-xs text-slate-500">LazyFM27 v{{ version }} · Football Manager 27 only</p>
       </header>
+      <slot name="gameSetup" />
 
       <section class="space-y-4 rounded-xl border border-slate-700/60 bg-slate-800/30 p-4">
         <h3 class="text-xs font-bold uppercase tracking-wider text-slate-400">Display</h3>
@@ -175,19 +205,14 @@ onMounted(async () => {
                <span class="text-slate-500">px</span>
              </span>
           </label>
-          <label class="flex items-center justify-between gap-3 text-xs text-slate-300">
-            Hide CA / PA
-            <Switch v-model="hideCapa" class="h-4 w-8 accent-sky-400" aria-label="Hide CA and PA" />
-          </label>
-          <label class="flex items-center justify-between gap-3 text-xs text-slate-300">
-            Hide meta score
-            <Switch v-model="hideMeta" class="h-4 w-8 accent-sky-400" aria-label="Hide meta score" />
-          </label>
         </div>
       </section>
 
       <section class="space-y-3 rounded-xl border border-slate-700/60 bg-slate-800/30 p-4">
-        <h3 class="text-xs font-bold uppercase tracking-wider text-slate-400">Data source</h3>
+        <div class="flex items-center justify-between gap-3">
+          <h3 class="text-xs font-bold uppercase tracking-wider text-slate-400">Data source</h3>
+          <UiButton v-if="wailsHost" @click="openFolder">Open folder</UiButton>
+        </div>
           <label v-if="!wailsHost" class="flex items-center justify-between gap-3 text-xs text-slate-300">
            Database to scan
           <Select.Root v-model="db" :items="DB">
@@ -208,40 +233,39 @@ onMounted(async () => {
               </Select.Portal>
             </Select.Root>
           </label>
-           <p class="text-xs text-slate-500">{{ wailsHost ? 'The in-game scan currently includes both player databases.' : dbNote || 'Choose which database the next scan reads from the game.' }}</p>
-          <p v-if="summary" class="text-xs text-slate-600">{{ summary }}</p>
+        <template v-if="wailsHost">
+          <p class="break-all text-xs text-slate-400">{{ dataDir }}</p>
+          <p class="text-xs text-slate-400">Each scan keeps the previous snapshot. Delete older scans here to free up space.</p>
+          <div v-if="dumps.length" class="max-h-64 divide-y divide-slate-700 overflow-y-auto">
+            <div v-for="row in dumps" :key="row.stamp" class="flex items-center gap-3 py-3 text-xs">
+              <div class="min-w-0 flex-1">
+                <p class="truncate text-slate-200">
+                  {{ row.manager || 'Unknown manager' }} · {{ row.club || 'No club' }}
+                  <span v-if="row.name === 'dump.json'" class="ml-2 text-emerald-300">Current</span>
+                </p>
+                <p class="mt-1 text-slate-400" :title="row.name">Game date: {{ row.date || '—' }} · Scanned: {{ row.generated.replace('T', ' ') || '—' }} · {{ (row.size / 1048576).toFixed(1) }} MB</p>
+              </div>
+              <UiButton class="text-rose-300" :disabled="!!deleting || clearing" :loading="deleting === row.name" @click="deleteDump(row)">Delete</UiButton>
+              <UiButton v-if="row.name !== 'dump.json'" :disabled="!!deleting || clearing" @click="useDump(row)">Load</UiButton>
+            </div>
+          </div>
+          <p v-else-if="!dataError" class="text-xs text-slate-400">No local snapshots.</p>
+          <p v-if="dataError" role="alert" class="text-xs text-rose-300">{{ dataError }}</p>
+        </template>
+        <p v-else class="text-xs text-slate-500">{{ dbNote || 'Choose which database the next scan reads from the game.' }}</p>
       </section>
 
       <section class="rounded-xl border border-slate-700/60 bg-slate-800/30 p-4">
         <PresetPanel />
       </section>
 
-      <section class="space-y-3 rounded-xl border border-slate-700/60 bg-slate-800/30 p-4">
-        <h3 class="text-xs font-bold uppercase tracking-wider text-slate-400">Data &amp; diagnostics</h3>
+      <details class="space-y-3 rounded-xl border border-slate-700/60 bg-slate-800/30 p-4">
+        <summary class="cursor-pointer text-xs font-bold uppercase tracking-wider text-slate-400">Advanced</summary>
         <div class="flex flex-wrap items-center gap-3">
-          <UiButton class="rounded border border-rose-500/50 px-3 py-1.5 text-xs text-rose-300 hover:bg-rose-500/10" @click="confirmOpen = true">Clear all data</UiButton>
-          <UiButton class="rounded border border-slate-600 px-3 py-1.5 text-xs text-slate-300 hover:border-sky-500 hover:text-sky-300" :loading="diagBusy" @click="runDiag">
-            {{ diagBusy ? 'Running…' : 'Run diagnostics' }}
-          </UiButton>
-          <div class="flex items-center gap-1 text-xs text-slate-500">
-            FMF files
-            <Tooltip.Provider>
-              <Tooltip.Root>
-                <Tooltip.Trigger class="rounded-full border border-slate-600 px-1.5 text-xs">?</Tooltip.Trigger>
-                <Tooltip.Portal>
-                  <Tooltip.Positioner :side-offset="6">
-                    <Tooltip.Popup class="z-50 max-w-[250px] rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs leading-relaxed text-slate-300 shadow-xl">
-                      FMF shortlist bytes are unverified against the game. Import and export with care and keep a backup of any shortlist you care about.
-                    </Tooltip.Popup>
-                  </Tooltip.Positioner>
-                </Tooltip.Portal>
-              </Tooltip.Root>
-            </Tooltip.Provider>
-          </div>
+          <UiButton class="rounded bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-500" @click="confirmOpen = true">Clear all data</UiButton>
         </div>
         <p v-if="clearNote" class="text-xs text-amber-300">{{ clearNote }}</p>
-        <pre v-if="diag" class="max-h-72 overflow-auto whitespace-pre-wrap rounded-lg border border-slate-700 bg-slate-950 p-3 text-xs leading-relaxed text-slate-400">{{ diag }}</pre>
-      </section>
+      </details>
     </div>
 
     <Dialog.Root v-model:open="confirmOpen">
@@ -250,7 +274,7 @@ onMounted(async () => {
         <Dialog.Popup class="fixed left-1/2 top-1/2 z-50 w-[min(420px,92vw)] -translate-x-1/2 -translate-y-1/2 rounded-xl border border-slate-700 bg-slate-900 p-5 shadow-2xl">
           <Dialog.Title class="text-sm font-bold text-slate-100">Clear all data?</Dialog.Title>
           <Dialog.Description class="mt-2 text-xs leading-relaxed text-slate-400">
-            This removes the local snapshot, development history, and shortlist. Saved settings and presets stay in place. This cannot be undone.
+            This removes all local snapshots, development history, diagnostics and the local shortlist. FM saves and presets stay in place. This cannot be undone.
           </Dialog.Description>
           <div class="mt-5 flex justify-end gap-2">
             <Dialog.Close class="rounded border border-slate-700 px-3 py-1.5 text-xs text-slate-400">Cancel</Dialog.Close>

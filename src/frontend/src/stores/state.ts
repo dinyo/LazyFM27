@@ -122,10 +122,11 @@ type FilterState = {
   heightMin: number;
   heightMax: number;
   foot: string;
-  metaMin: number;
-  metaMax: number;
-  metaPaMin: number;
-  metaPaMax: number;
+  openMetaBounds: boolean;
+  metaMin: number | null;
+  metaMax: number | null;
+  metaPaMin: number | null;
+  metaPaMax: number | null;
   feeMin: number | null;
   feeMax: number | null;
   euOnly: boolean;
@@ -175,10 +176,11 @@ function createFilterDefaults(): FilterState {
     heightMin: 0,
     heightMax: 999,
     foot: '',
-    metaMin: 0,
-    metaMax: 99,
-    metaPaMin: 0,
-    metaPaMax: 99,
+    openMetaBounds: true,
+    metaMin: null,
+    metaMax: null,
+    metaPaMin: null,
+    metaPaMax: null,
     feeMin: null,
     feeMax: null,
     euOnly: false,
@@ -215,11 +217,20 @@ function createFilterDefaults(): FilterState {
 
 const filterTabSnapshots = jobj<Record<string, unknown>>(FILTER_TAB_STORAGE_KEY, {});
 
+export function savedMetaBounds(source: Record<string, unknown>) {
+  const bound = (v: unknown, legacy: number) =>
+    typeof v === 'number' && Number.isFinite(v) && (source.openMetaBounds === true || v !== legacy) ? v : null;
+  return {
+    metaMin: bound(source.metaMin, 0), metaMax: bound(source.metaMax, 99),
+    metaPaMin: bound(source.metaPaMin, 0), metaPaMax: bound(source.metaPaMax, 99),
+  };
+}
+
 function normalizeFilters(value: unknown): FilterState {
   const defaults = createFilterDefaults();
   if (!value || typeof value !== 'object' || Array.isArray(value)) return defaults;
   const source = value as Record<string, unknown>;
-  const next = { ...defaults, ...source } as FilterState;
+  const next = { ...defaults, ...source, ...savedMetaBounds(source) } as FilterState;
   next.loanStatus = source.loanStatus === 'loan' || source.loanStatus === 'notLoan'
     ? source.loanStatus
     : source.onLoanOnly === true ? 'loan' : '';
@@ -563,8 +574,8 @@ function filterRows(rows: any[], f: FilterState, isStaff: boolean, isShortlist: 
   const nat = fold(f.nat.trim());
   const matchesNation = selectedNations(f);
   const div = fold(f.div.trim());
-  const wantMeta = !isStaff && (f.metaMin > 0 || f.metaMax < 99);
-  const wantMetaPa = !isStaff && !state.hideCapa && (f.metaPaMin > 0 || f.metaPaMax < 99);
+  const wantMeta = !isStaff && (f.metaMin != null || f.metaMax != null);
+  const wantMetaPa = !isStaff && !state.hideCapa && (f.metaPaMin != null || f.metaPaMax != null);
   const developmentEnabled =
     !isStaff &&
     !state.hideCapa &&
@@ -636,14 +647,8 @@ function filterRows(rows: any[], f: FilterState, isStaff: boolean, isShortlist: 
     if (!inRange(p.wage, f.wageMin, f.wageMax)) return false;
     if (!isStaff && f.advF.some((criterion) =>
       !inRange(attributeValue(p, criterion.k), criterion.min, criterion.max))) return false;
-    if (wantMeta) {
-      const s = metaScore(p);
-      if (s == null || s < f.metaMin || s > f.metaMax) return false;
-    }
-    if (wantMetaPa) {
-      const s = metaPaScore(p);
-      if (s == null || s < f.metaPaMin || s > f.metaPaMax) return false;
-    }
+    if (wantMeta && !inRange(metaScore(p), f.metaMin, f.metaMax)) return false;
+    if (wantMetaPa && !inRange(metaPaScore(p), f.metaPaMin, f.metaPaMax)) return false;
     if (developmentEnabled && (f.growthMin != null || f.growthMax != null)) {
       const growth = caGrowth(p);
       if (growth == null || (f.growthMin != null && growth < f.growthMin) || (f.growthMax != null && growth > f.growthMax)) return false;

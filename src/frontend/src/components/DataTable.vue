@@ -20,6 +20,7 @@ export interface Column {
 </script>
 
 <script setup lang="ts">
+import { autoPreview, previewOpen } from '../lib/playerPreview';
 import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue';
 import type { CSSProperties } from 'vue';
 import { applyFilters, saveShortlist, state } from '../stores/state';
@@ -52,7 +53,6 @@ const props = withDefaults(defineProps<Props>(), {
   population: 'players',
   externalOrder: false,
 });
-import { autoPreview, previewOpen } from '../lib/playerPreview';
 const supportsPlayerActions = computed(() =>
   props.population === 'players' && ['players', 'shortlist', 'myplayer'].includes(props.storageKey),
 );
@@ -560,9 +560,11 @@ function onDocPointer(e: MouseEvent): void {
 }
 
 function onDocKey(e: KeyboardEvent): void {
-  if (e.key !== 'Escape') return;
-  if (menuOpen.value) closeMenu();
-  else if (active.value && supportsPlayerActions.value && !e.defaultPrevented) previewOpen.value = false;
+  if (e.key === 'Escape') {
+    if (menuOpen.value) closeMenu();
+    else if (active.value && supportsPlayerActions.value && !e.defaultPrevented) previewOpen.value = false;
+    return;
+  }
   if (props.selectable && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a' &&
       scroller.value?.contains(document.activeElement) &&
       !(e.target as HTMLElement)?.closest('input,textarea,select,[contenteditable="true"]')) {

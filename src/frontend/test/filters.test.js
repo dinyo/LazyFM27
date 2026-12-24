@@ -76,10 +76,10 @@ function apply(players, filters) {
     caMax: 999,
     paMin: 0,
     paMax: 999,
-    metaMin: 0,
-    metaMax: 99,
-    metaPaMin: 0,
-    metaPaMax: 99,
+    metaMin: null,
+    metaMax: null,
+    metaPaMin: null,
+    metaPaMax: null,
     valueMin: null,
     valueMax: null,
     feeMin: null,
@@ -224,6 +224,15 @@ test('position proficiency can include positions omitted from the display list',
   ];
 
   assert.deepEqual(apply(players, { pos: ['ST'], posMinProf: 15 }), [1]);
+});
+
+test('Meta and PA Meta distinguish blank bounds from zero', () => {
+  const rows = [-3, -1, 0, 2].map((meta, i) => ({ ...player(i + 1), _domain: { meta, metaPa: meta } }));
+  for (const key of ['meta', 'metaPa']) {
+    assert.deepEqual(apply(rows, { [key + 'Max']: -1 }), [1, 2]);
+    assert.deepEqual(apply(rows, { [key + 'Min']: 0 }), [3, 4]);
+    assert.deepEqual(apply(rows, { [key + 'Min']: -1, [key + 'Max']: 0 }), [2, 3]);
+  }
 });
 
 test('meta range follows the selected show-meta position, not the best position', () => {

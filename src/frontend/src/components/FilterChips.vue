@@ -24,14 +24,14 @@ function apply(): void {
 function range(
   key: string,
   label: string,
-  value: { min: number; max: number },
-  defMin: number,
-  defMax: number,
+  value: { min: number | null; max: number | null },
+  defMin: number | null,
+  defMax: number | null,
   reset: () => void,
 ): Chip | null {
   if (value.min === defMin && value.max === defMax) return null;
-  const min = value.min > defMin ? String(value.min) : '…';
-  const max = value.max < defMax ? String(value.max) : '…';
+  const min = value.min !== defMin ? String(value.min) : '…';
+  const max = value.max !== defMax ? String(value.max) : '…';
   return { key, label: `${label} ${min}–${max}`, clear: reset };
 }
 
@@ -93,13 +93,13 @@ const chips = computed<Chip[]>(() => {
     f.paMin = 0;
     f.paMax = 999;
   }));
-  push(range('meta', 'Meta', { min: f.metaMin, max: f.metaMax }, 0, 99, () => {
-    f.metaMin = 0;
-    f.metaMax = 99;
+  push(range('meta', 'Meta', { min: f.metaMin, max: f.metaMax }, null, null, () => {
+    f.metaMin = null;
+    f.metaMax = null;
   }));
-  push(range('metaPa', 'Meta PA', { min: f.metaPaMin, max: f.metaPaMax }, 0, 99, () => {
-    f.metaPaMin = 0;
-    f.metaPaMax = 99;
+  push(range('metaPa', 'Meta PA', { min: f.metaPaMin, max: f.metaPaMax }, null, null, () => {
+    f.metaPaMin = null;
+    f.metaPaMax = null;
   }));
 
   if (f.nat.trim()) {

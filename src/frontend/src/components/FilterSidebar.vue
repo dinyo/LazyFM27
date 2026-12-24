@@ -8,7 +8,7 @@ import UiButton from './ui/UiButton.vue';
 import UiIcon from './ui/UiIcon.vue';
 import { computed, onBeforeUnmount, onDeactivated, reactive, ref, watch } from 'vue';
 import { activeWatch } from '../lib/activeWatch';
-import { state, applyFilters, loadHistory } from '../stores/state';
+import { state, applyFilters, loadHistory, savedMetaBounds } from '../stores/state';
 import {
   META_POSITIONS,
   normalizeMetaPosition,
@@ -163,10 +163,10 @@ const filters = reactive({
   caMax: f.caMax === 999 ? '' : String(f.caMax ?? ''),
   paMin: String(f.paMin ?? 0),
   paMax: f.paMax === 999 ? '' : String(f.paMax ?? ''),
-  metaMin: String(f.metaMin ?? 0),
-  metaMax: f.metaMax === 99 ? '' : String(f.metaMax ?? ''),
-  metaPaMin: String(f.metaPaMin ?? 0),
-  metaPaMax: f.metaPaMax === 99 ? '' : String(f.metaPaMax ?? ''),
+  metaMin: String(f.metaMin ?? ''),
+  metaMax: String(f.metaMax ?? ''),
+  metaPaMin: String(f.metaPaMin ?? ''),
+  metaPaMax: String(f.metaPaMax ?? ''),
   foot: String(f.foot ?? ''),
   valueMin: f.valueMin == null ? '' : String(f.valueMin),
   valueMax: f.valueMax == null ? '' : String(f.valueMax),
@@ -213,10 +213,10 @@ function readDraftFromStore() {
     caMax: f.caMax === 999 ? '' : String(f.caMax ?? ''),
     paMin: String(f.paMin ?? 0),
     paMax: f.paMax === 999 ? '' : String(f.paMax ?? ''),
-    metaMin: String(f.metaMin ?? 0),
-    metaMax: f.metaMax === 99 ? '' : String(f.metaMax ?? ''),
-    metaPaMin: String(f.metaPaMin ?? 0),
-    metaPaMax: f.metaPaMax === 99 ? '' : String(f.metaPaMax ?? ''),
+    metaMin: String(f.metaMin ?? ''),
+    metaMax: String(f.metaMax ?? ''),
+    metaPaMin: String(f.metaPaMin ?? ''),
+    metaPaMax: String(f.metaPaMax ?? ''),
     foot: String(f.foot ?? ''),
     valueMin: f.valueMin == null ? '' : String(f.valueMin),
     valueMax: f.valueMax == null ? '' : String(f.valueMax),
@@ -461,10 +461,10 @@ function commitNow(): void {
     f.caMax = num(filters.caMax, 999);
     f.paMin = num(filters.paMin, 0);
     f.paMax = num(filters.paMax, 999);
-    f.metaMin = num(filters.metaMin, 0);
-    f.metaMax = num(filters.metaMax, 99);
-    f.metaPaMin = num(filters.metaPaMin, 0);
-    f.metaPaMax = num(filters.metaPaMax, 99);
+    f.metaMin = optionalNum(filters.metaMin);
+    f.metaMax = optionalNum(filters.metaMax);
+    f.metaPaMin = optionalNum(filters.metaPaMin);
+    f.metaPaMax = optionalNum(filters.metaPaMax);
     f.foot = filters.foot;
     f.valueMin = optionalNum(filters.valueMin);
     f.valueMax = optionalNum(filters.valueMax);
@@ -545,9 +545,9 @@ const active = computed(() => ({
     filters.caMax !== '' ||
     filters.paMin !== '0' ||
     filters.paMax !== '' ||
-    filters.metaMin !== '0' ||
+    filters.metaMin !== '' ||
     filters.metaMax !== '' ||
-    filters.metaPaMin !== '0' ||
+    filters.metaPaMin !== '' ||
     filters.metaPaMax !== '' ||
     filters.valueMin !== '' || filters.valueMax !== '' ||
     filters.feeMin !== '' || filters.feeMax !== '' ||
@@ -588,9 +588,9 @@ function reset(): void {
     caMax: '',
     paMin: '0',
     paMax: '',
-    metaMin: '0',
+    metaMin: '',
     metaMax: '',
-    metaPaMin: '0',
+    metaPaMin: '',
     metaPaMax: '',
     foot: '',
     valueMin: '',
@@ -639,10 +639,10 @@ function reset(): void {
     caMax: 999,
     paMin: 0,
     paMax: 999,
-    metaMin: 0,
-    metaMax: 99,
-    metaPaMin: 0,
-    metaPaMax: 99,
+    metaMin: null,
+    metaMax: null,
+    metaPaMin: null,
+    metaPaMax: null,
     valueMin: null,
     valueMax: null,
     feeMin: null,
@@ -715,7 +715,7 @@ function loadPreset(): void {
     notForSaleOnly: false, loanStatus: '', advF: [],
     interestInTransfer: false, interestInLoan: false,
     ukIrelandOnly: false, overseasOnly: false,
-  }, presetFilters);
+  }, presetFilters, savedMetaBounds(presetFilters));
   if (!f.contract && f.freeOnly) f.contract = 'free';
   if (!f.transferStatus && f.listedOnly) f.transferStatus = 'any';
   f.freeOnly = false;
@@ -730,9 +730,9 @@ function loadPreset(): void {
     heightMin: String(f.heightMin ?? 0), heightMax: f.heightMax === 999 ? '' : String(f.heightMax ?? ''),
     caMin: String(f.caMin ?? 0),
     caMax: f.caMax === 999 ? '' : String(f.caMax ?? ''), paMin: String(f.paMin ?? 0),
-    paMax: f.paMax === 999 ? '' : String(f.paMax ?? ''), metaMin: String(f.metaMin ?? 0),
-    metaMax: f.metaMax === 99 ? '' : String(f.metaMax ?? ''), metaPaMin: String(f.metaPaMin ?? 0),
-    metaPaMax: f.metaPaMax === 99 ? '' : String(f.metaPaMax ?? ''),
+    paMax: f.paMax === 999 ? '' : String(f.paMax ?? ''), metaMin: String(f.metaMin ?? ''),
+    metaMax: String(f.metaMax ?? ''), metaPaMin: String(f.metaPaMin ?? ''),
+    metaPaMax: String(f.metaPaMax ?? ''),
     foot: String(f.foot ?? ''),
     valueMin: f.valueMin == null ? '' : String(f.valueMin), valueMax: f.valueMax == null ? '' : String(f.valueMax),
     feeMin: f.feeMin == null ? '' : String(f.feeMin), feeMax: f.feeMax == null ? '' : String(f.feeMax),

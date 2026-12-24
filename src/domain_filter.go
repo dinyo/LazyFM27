@@ -96,6 +96,8 @@ func (a *App) ApplyDomainFilters(request object) ([]any, error) {
 	historyRefIndex := asFloat(history["refIdx"])
 	historyAvailable := history["enabled"] == true
 	hideCapa := request["hideCapa"] == true
+	wantMeta := !isStaff && activeMetaRange(filters, "meta")
+	wantMetaPa := !isStaff && !hideCapa && activeMetaRange(filters, "metaPa")
 	sortKey := stringValue(request["sortKey"])
 	sortDirection := asFloat(request["sortDir"])
 	if sortDirection == 0 {
@@ -241,15 +243,15 @@ func (a *App) ApplyDomainFilters(request object) ([]any, error) {
 			}
 		}
 		domain := asObject(player["_domain"])
-		if !isStaff && (valueOr(filters["metaMin"], 0) > 0 || valueOr(filters["metaMax"], 99) < 99) {
+		if wantMeta {
 			score, ok := queryScore(domain, "meta", stringValue(request["metaViewPos"]))
-			if !ok || score < valueOr(filters["metaMin"], 0) || score > valueOr(filters["metaMax"], 99) {
+			if !ok || !matchesOptionalRange(score, filters["metaMin"], filters["metaMax"], math.Inf(-1), math.Inf(1)) {
 				continue
 			}
 		}
-		if !isStaff && !hideCapa && (valueOr(filters["metaPaMin"], 0) > 0 || valueOr(filters["metaPaMax"], 99) < 99) {
+		if wantMetaPa {
 			score, ok := queryScore(domain, "metaPa", stringValue(request["metaViewPos"]))
-			if !ok || score < valueOr(filters["metaPaMin"], 0) || score > valueOr(filters["metaPaMax"], 99) {
+			if !ok || !matchesOptionalRange(score, filters["metaPaMin"], filters["metaPaMax"], math.Inf(-1), math.Inf(1)) {
 				continue
 			}
 		}
@@ -400,6 +402,13 @@ func (a *App) ApplyDomainFilters(request object) ([]any, error) {
 		ids = append(ids, item.id)
 	}
 	return ids, nil
+}
+
+func activeMetaRange(filters object, key string) bool {
+	min, hasMin := domainNumber(filters[key+"Min"])
+	max, hasMax := domainNumber(filters[key+"Max"])
+	// Older clients sent 0 and 99 together for an untouched range.
+	return (hasMin || hasMax) && !(hasMin && hasMax && min == 0 && max == 99 && filters["openMetaBounds"] != true)
 }
 
 func matchesOptionalRange(value, minimum, maximum any, defaultMin, defaultMax float64) bool {

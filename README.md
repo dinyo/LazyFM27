@@ -12,14 +12,15 @@ Tested only on Windows, Steam, and FM 27.2.1
 
 - Go on Holiday / Vacation, but matches still credited to the manager.
 - Meta Scoring.
-- Best XI with an in-possession tactic imported from the open game or built as a custom tactic
-- Analysis, comparing your team with shortlist, per position, side by side.
-- Load shortlist from game
-- playing time happiness
+- Best XI with an on-possession tactic imported from the open game or built as a custom tactic.
+- Set first XI in game from Best XI
+- Get interest of a player. (beta, crash potential)
+- Load shortlist from game.
+- Playing time happiness.
 
 ### On progress
 - AI Minimum bid
-- Interested or not (alternatively, you can just load shortlist that had been filtered in game)
+- Set training (alpha)
 
 ## How to Use
 

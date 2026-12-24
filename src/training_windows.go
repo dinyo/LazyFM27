@@ -331,7 +331,7 @@ func validateTraining(plan *TrainingPlan, days map[string][3]uint16) error {
 			return fmt.Errorf("calendar changed or unavailable on %s; refresh fixtures", change.Date)
 		}
 		for i, id := range change.To {
-			if current[i] > 304 || !slices.Contains([]uint16{2, 3, 4, 6, 200, 201, 202, 228, 231, 235, 300, 303}, id) {
+			if current[i] > 304 || !slices.Contains([]uint16{2, 3, 4, 6, 200, 201, 202, 228, 229, 231, 235, 300, 301, 303}, id) {
 				return fmt.Errorf("protected or unsupported session on %s", change.Date)
 			}
 		}

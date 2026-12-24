@@ -271,6 +271,7 @@ function comparisonColumnDefinitions(pos: string): CompareColumn[] {
     },
     {
       key: 'valueBefore',
+      defaultHidden: true,
       label: 'Value before',
       get: (p) => valueBefore(p),
       align: 'right',

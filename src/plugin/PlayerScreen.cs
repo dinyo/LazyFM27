@@ -102,6 +102,7 @@ public sealed class PlayerScreen : MonoBehaviour
         Training.Update();
         BestXI.Update();
         Availability.Update();
+        Interest.Update();
         Request request;
         lock (Gate)
         {

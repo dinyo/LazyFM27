@@ -2,20 +2,21 @@ param([switch]$Fast, [string]$GamePath)
 $ErrorActionPreference = 'Stop'
 $source = Join-Path $PSScriptRoot 'src'
 $tools = Join-Path $PSScriptRoot '.tools'
-$output = if ($Fast) { 'dist\fast\LazyFM27-Wails' } else { 'dist\LazyFM27-Wails' }
+$output = if ($Fast) { 'dist\fast\LazyFM27' } else { 'dist\LazyFM27' }
 $output = Join-Path $PSScriptRoot $output
 $go = Join-Path $tools 'go\bin\go.exe'
 if (!(Test-Path $go)) { $go = (Get-Command go -ErrorAction Stop).Source }
 $env:GOPATH = Join-Path $tools 'gopath'
 $env:GOCACHE = Join-Path $tools 'gocache'
 $env:GOBIN = Join-Path $tools 'bin'
-$rsrc = Join-Path $env:GOBIN 'rsrc.exe'
+$rsrc = Join-Path $env:GOBIN 'go-winres.exe'
 if (!(Test-Path $rsrc)) {
-    & $go install github.com/akavel/rsrc@v0.10.2
+    & $go install github.com/tc-hib/go-winres@v0.3.1
     if ($LASTEXITCODE) { throw 'Icon tooling failed.' }
 }
-& $rsrc -arch amd64 -ico "$source\frontend\assets\icon.ico" -o "$source\icon_windows_amd64.syso"
-if ($LASTEXITCODE) { throw 'Icon embedding failed.' }
+# Wails loads the window icon from RT_GROUP_ICON ID 3.
+& $rsrc make --arch amd64 --in "$source\winres.json" --out "$source\icon"
+if ($LASTEXITCODE) { throw 'Windows resource embedding failed.' }
 
 Push-Location (Join-Path $source 'frontend')
 try {

@@ -81,6 +81,7 @@ async function refresh() {
   }
 }
 const seniorB = ref(false);
+const preseason = ref(false);
 const preview = computed(() => {
   if (loading.value || error.value) return {};
   if (calendar.value && !selected.value) return {error: 'Select the FM team for this training profile.'};
@@ -89,7 +90,7 @@ const preview = computed(() => {
   try {
     const dates = selected.value?.dates ?? fixtures[squad.value].split(/[\s,;]+/).filter(Boolean);
     return {days: planTraining(squad.value, start.value, dates, seniorB.value,
-      selected.value ? selected.value.days ?? {} : undefined, end.value)};
+      selected.value ? selected.value.days ?? {} : undefined, end.value, preseason.value)};
   } catch (e) {
     return {error: String(e)};
   }
@@ -133,6 +134,7 @@ async function apply() {
 <template>
   <section class="space-y-3 rounded-lg border border-slate-800 bg-slate-900 p-4 text-sm">
     <h2 class="font-semibold">Season training</h2>
+    <p class="text-xs text-slate-400">FM-Arena · {{ squad === 'First Team' ? 'ZaZ 2.0' : squad === 'Youth' ? 'Troodon U18/U19' : seniorB ? 'Troodon Senior B' : 'Troodon U21/U23' }} · Weekly sessions only. Set intensity and individual focus in FM.</p>
     <p class="text-xs text-slate-400">Pause FM and finish any open edits. Refresh after fixture changes. Training defaults to 31 May or the last later fixture within 366 days. Check the end date before applying.</p>
     <fieldset :disabled="applying || loading" class="space-y-3">
     <div class="flex items-center gap-3">
@@ -160,6 +162,9 @@ async function apply() {
     <label class="block">End date
       <input v-model="end" :min="start" type="date" class="ml-2 rounded bg-slate-800 p-1" />
       <span v-if="!calendar && !end" class="ml-2 text-xs text-slate-400">Defaults to 4 weeks</span>
+    </label>
+    <label v-if="squad === 'First Team'" class="block">
+      <input v-model="preseason" type="checkbox" /> ZaZ Pre-Season for the first 4 weeks, then In-Season
     </label>
     <label v-if="squad === 'Reserve'" class="block">
       <input v-model="seniorB" type="checkbox" /> Senior B team (limited development sessions)

@@ -1376,12 +1376,16 @@ func isEuPlayer(player object) bool {
 		}
 		return euNationNames[strings.ToLower(strings.TrimSpace(stringValue(value)))]
 	}
-	if isEU(player["natId"]) {
+	return anyNationality(player, isEU)
+}
+
+func anyNationality(player object, matches func(any) bool) bool {
+	if matches(player["natId"]) {
 		return true
 	}
 	for _, key := range []string{"natIds", "nat"} {
 		for _, value := range asSlice(player[key]) {
-			if isEU(value) {
+			if matches(value) {
 				return true
 			}
 		}

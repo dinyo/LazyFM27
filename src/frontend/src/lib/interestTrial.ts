@@ -3,18 +3,21 @@ import { state } from '../stores/state';
 
 import { trialLabel } from './interest';
 
-export const trialColumn: Column = {
-  key: 'interest',
-  label: 'Interest',
-  width: 180,
-  format: (_, row) => {
-    const result = state.interestTrials.get(row.id);
-    return trialLabel(result?.[state.interestKind]);
-  },
-  sortValue: row => {
-    const result = state.interestTrials.get(row.id);
-    const value = state.interestKind === 'loan' ? result?.loan : result?.transfer;
-    if (value === 'Below -10000') return -10001;
-    return value?.startsWith('Passed ') ? Number(value.slice(7)) : null;
-  },
-};
+function interestColumn(kind: 'transfer' | 'loan', label: string): Column {
+  return {
+    key: `${kind}Interest`,
+    label,
+    width: 180,
+    format: (_, row) => trialLabel(state.interestTrials.get(row.id)?.[kind]),
+    sortValue: row => {
+      const value = state.interestTrials.get(row.id)?.[kind];
+      if (value === 'Below -10000') return -10001;
+      return value?.startsWith('Passed ') ? Number(value.slice(7)) : null;
+    },
+  };
+}
+
+export const interestColumns = [
+  interestColumn('transfer', 'Transfer Interest'),
+  interestColumn('loan', 'Loan Interest'),
+];

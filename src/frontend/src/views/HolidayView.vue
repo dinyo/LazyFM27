@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onActivated, onDeactivated, ref } from 'vue';
 import UiButton from '../components/ui/UiButton.vue';
+import TrainingPlanner from '../components/TrainingPlanner.vue';
 
 const holiday = window.api?.holiday;
 const wails = window.api?.host === 'wails';
@@ -120,5 +121,6 @@ onDeactivated(() => clearInterval(timer));
 
     <p v-if="error || dashboard?.startupError" role="alert" class="whitespace-pre-line text-sm text-red-400">{{ error || dashboard?.startupError }}</p>
     <p v-else-if="message" role="status" class="text-sm text-emerald-300">{{ message }}</p>
+    <TrainingPlanner v-if="wails && !dashboard?.installer" />
   </section>
 </template>

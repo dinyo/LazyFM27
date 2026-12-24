@@ -242,6 +242,14 @@ func TestApplyDomainFiltersFiltersAndSortsInGo(t *testing.T) {
 	}
 }
 
+func TestNationalityGroups(t *testing.T) {
+	match := selectedNationFilter(object{"ukIrelandOnly": true, "overseasOnly": true})
+	if !match(object{"natId": 765.0}) || !match(object{"natIds": []any{390, 214394}}) ||
+		!match(object{"nat": []any{"Bermuda"}}) || match(object{"natId": 129523}) {
+		t.Fatal("unexpected UK, Ireland or overseas nationality match")
+	}
+}
+
 func TestApplyDomainFiltersSupportsAdvancedRangesAttributesAndGender(t *testing.T) {
 	app := &App{domainSnapshot: object{
 		"meta": object{},

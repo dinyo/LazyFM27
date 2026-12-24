@@ -62,9 +62,9 @@ test('fixtures across weeks and outside preview protect recovery and reduce load
   for (const squad of ['First Team', 'Reserve', 'Youth']) {
     const plan = planTraining(squad, start, dates);
     assert.equal(plan.length, 28);
-    for (const i of [0, 7, 8, 10]) assert.deepEqual(plan[i].sessions, rest);
+    for (const i of [0, 7, 10]) assert.deepEqual(plan[i].sessions, rest);
     assert.deepEqual(plan[6].sessions, ['Match']);
-    for (const i of [4, 5, 26, 27]) assert.ok(!plan[i].sessions.includes('Conditioning'));
+    for (const i of [5, 8]) assert.ok(!plan[i].sessions.includes('Conditioning'));
   }
 });
 
@@ -73,7 +73,29 @@ test('replanning moves the match and restores available days', () => {
   assert.deepEqual(plan([start])[1].sessions, rest);
   const moved = plan(['2027-01-06']);
   assert.deepEqual(moved[5].sessions, ['Match']);
-  assert.ok(moved[1].sessions.includes('Pressing Trap'));
+  assert.ok(moved[4].sessions.includes('Chance Creation'));
   assert.deepEqual(moved, plan(['2027-01-06', '2027-01-06']));
   assert.throws(() => plan(['2027-02-29']), /Invalid date/);
+});
+
+test('ZaZ 2.0 Wednesday/Saturday example and preseason switch', () => {
+  const first = '2027-03-01';
+  const week = planTraining('First Team', first, ['2027-03-03', '2027-03-06']);
+  assert.deepEqual(week.slice(0, 7).map(d => d.sessions), [
+    ['Conditioning', 'Pressing Trap', 'Line of Engagement'],
+    ['Attacking Ball Work', 'Pressing Trap', 'Line of Engagement'],
+    ['Match'], rest, ['Chance Creation', 'In Possession Shape', 'In Possession Shape'], ['Match'], rest,
+  ]);
+  const pre = planTraining('First Team', first, [], false, undefined, '2027-04-01', true);
+  assert.deepEqual(pre[2].sessions, ['In Possession Shape', 'Pressing Trap', 'Line of Engagement']);
+  assert.deepEqual(pre[30].sessions, rest);
+});
+
+test('Troodon stage 2A includes defensive shadow play and five Recovery sessions', () => {
+  const week = planTraining('Reserve', '2027-03-01', ['2027-03-06']).slice(0, 7);
+  assert.deepEqual(week[3].sessions, ['Defensive Shadow Play', 'Transition – Restrict', 'Recovery']);
+  assert.equal(week.flatMap(d => d.sessions).filter(s => s === 'Recovery').length, 5);
+  assert.deepEqual(week[4].sessions, ['Conditioning', 'Individual Development', 'Recovery']);
+  const youth = planTraining('Youth', '2027-03-01', ['2027-03-06']);
+  assert.deepEqual(youth[4].sessions, ['Individual Development', 'Recovery', 'Rest']);
 });

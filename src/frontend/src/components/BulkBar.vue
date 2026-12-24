@@ -1,7 +1,5 @@
 <script setup lang="ts">
 import UiButton from './ui/UiButton.vue';
-// Compact action bar for the current bulk selection. It only renders when rows
-// are selected and the current view supports shortlisting.
 import { computed } from 'vue';
 
 const props = defineProps<{
@@ -20,9 +18,10 @@ const removing = computed(() => props.mode === 'shortlist');
 
 <template>
   <div
-    v-if="visible"
+    v-if="visible || $slots.actions"
     class="flex flex-wrap items-center gap-2 rounded-md border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs"
   >
+    <template v-if="visible">
     <span class="text-slate-300">{{ count }} selected</span>
     <slot />
     <UiButton
@@ -48,5 +47,7 @@ const removing = computed(() => props.mode === 'shortlist');
     >
       Clear
     </UiButton>
+    </template>
+    <slot name="actions" />
   </div>
 </template>

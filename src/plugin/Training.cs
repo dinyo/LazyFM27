@@ -139,7 +139,7 @@ internal static class Training
             {
                 if (Plugin.Active || Environment.ProcessId != active.Process ||
                     DateTime.UtcNow > active.Deadline || active.Slot > 2 || active.Old > 304 ||
-                    active.Next is not (2 or 3 or 4 or 6 or 200 or 201 or 202 or 228 or 231 or 235 or 300 or 303))
+                    active.Next is not (2 or 3 or 4 or 6 or 200 or 201 or 202 or 228 or 229 or 231 or 235 or 300 or 301 or 303))
                     throw new InvalidOperationException("Invalid or expired training request.");
                 if (editing) throw new InvalidOperationException("Finish the open training edit in FM before applying.");
                 if (!active.Probe)

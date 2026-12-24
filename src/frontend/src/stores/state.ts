@@ -4,6 +4,7 @@
 import { markRaw, reactive, shallowRef, toRaw, watch } from 'vue';
 import { interestLevels, trialLabel } from '../lib/interest';
 import { squadTeamGroup } from '../lib/my-player';
+import { selectedNations } from '../lib/nationGroups';
 import { api, onDumpChunk, onDumpEnd } from '../lib/bridge';
 import { adaptFmfDump, normalizeShortlistIds } from '../lib/parse-core.js';
 import { playingTimeScore } from '../lib/playing-time';
@@ -128,6 +129,8 @@ type FilterState = {
   feeMin: number | null;
   feeMax: number | null;
   euOnly: boolean;
+  ukIrelandOnly: boolean;
+  overseasOnly: boolean;
   gender: string;
   setForReleaseOnly: boolean;
   notForSaleOnly: boolean;
@@ -147,6 +150,8 @@ type FilterState = {
   freeOnly: boolean;
   listedOnly: boolean;
   gameInterest: string;
+  interestInTransfer: boolean;
+  interestInLoan: boolean;
   growthMin: number | null;
   growthMax: number | null;
   newOnly: boolean;
@@ -177,6 +182,8 @@ function createFilterDefaults(): FilterState {
     feeMin: null,
     feeMax: null,
     euOnly: false,
+    ukIrelandOnly: false,
+    overseasOnly: false,
     gender: '',
     setForReleaseOnly: false,
     notForSaleOnly: false,
@@ -196,6 +203,8 @@ function createFilterDefaults(): FilterState {
     freeOnly: false,
     listedOnly: false,
     gameInterest: '',
+    interestInTransfer: false,
+    interestInLoan: false,
     growthMin: null,
     growthMax: null,
     newOnly: false,
@@ -552,6 +561,7 @@ function filterRows(rows: any[], f: FilterState, isStaff: boolean, isShortlist: 
   const shortlist = toRaw(state.shortlist);
   const q = fold(f.search.trim());
   const nat = fold(f.nat.trim());
+  const matchesNation = selectedNations(f);
   const div = fold(f.div.trim());
   const wantMeta = !isStaff && (f.metaMin > 0 || f.metaMax < 99);
   const wantMetaPa = !isStaff && !state.hideCapa && (f.metaPaMin > 0 || f.metaPaMax < 99);
@@ -583,6 +593,8 @@ function filterRows(rows: any[], f: FilterState, isStaff: boolean, isShortlist: 
   const contractMax = f.contract === 'exp6' ? 6 : f.contract === 'exp12' ? 12 : 0;
   const selectedInterest = !isStaff && state.interestTrials.size && interestLevels.includes(f.gameInterest)
     ? f.gameInterest : '';
+  const checkInterest = !isStaff && !isMyPlayer && state.interestTrials.size > 0 &&
+    (f.interestInTransfer || f.interestInLoan);
   const gender = !isStaff
     ? f.gender || (state.genderPreference === 'men' ? 'm' : state.genderPreference === 'women' ? 'v' : '')
     : '';
@@ -644,8 +656,14 @@ function filterRows(rows: any[], f: FilterState, isStaff: boolean, isShortlist: 
     if (f.notForSaleOnly && !p.notForSale) return false;
     if (!isStaff && f.loanStatus === 'loan' && !isOnLoan(p)) return false;
     if (!isStaff && f.loanStatus === 'notLoan' && isOnLoan(p)) return false;
-    if (selectedInterest && trialLabel(state.interestTrials.get(p.id)?.[state.interestKind]) !== selectedInterest) return false;
+    if (checkInterest || selectedInterest) {
+      const result = state.interestTrials.get(p.id);
+      if (checkInterest && !(f.interestInTransfer && trialLabel(result?.transfer) === 'Interested') &&
+          !(f.interestInLoan && trialLabel(result?.loan) === 'Interested')) return false;
+      if (selectedInterest && trialLabel(result?.[state.interestKind]) !== selectedInterest) return false;
+    }
     if (f.euOnly && !isEu(p)) return false;
+    if (!matchesNation(p)) return false;
     if (gender === 'm' && p.gender === 1) return false;
     if (gender === 'v' && p.gender !== 1) return false;
     if (f.transferStatus === 'sale' && !p.listed) return false;

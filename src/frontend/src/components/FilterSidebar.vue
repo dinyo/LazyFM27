@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import UiInput from './ui/UiInput.vue';
-import { interestLevels, trialLabel } from '../lib/interest';
+import { nationOptions } from '../lib/nationGroups';
+import { interestLevels } from '../lib/interest';
 import UiCheckbox from './ui/UiCheckbox.vue';
 import UiSelect from './ui/UiSelect.vue';
 import UiButton from './ui/UiButton.vue';
@@ -33,63 +34,10 @@ const POSITIONS: Array<{ code: string; x: number; y: number }> = [
   { code: 'ST', x: 50, y: 9 },
 ];
 
-const props = defineProps<{ mode: 'players' | 'myplayer' | 'shortlist' | 'staff'; selectedIds?: Set<number> }>();
-const checking = ref(false);
-const reports = ref<string[]>([]);
-const progress = ref('');
+const props = defineProps<{ mode: 'players' | 'myplayer' | 'shortlist' | 'staff' }>();
 activeWatch(watch(() => state.interestKind, () => {
-  reports.value = [];
   applyFilters();
 }));
-let generation = 0;
-function stopChecks() {
-  generation++;
-  progress.value = checking.value ? 'Stopping after current batch…' : '';
-}
-onBeforeUnmount(stopChecks);
-watch(() => state.allPlayers, () => {
-  stopChecks();
-  reports.value = [];
-});
-async function checkSelected() {
-  if (checking.value || !props.selectedIds?.size) return;
-  const ids = [...props.selectedIds];
-  const names = new Map(state.players.filter(p => props.selectedIds?.has(p.id)).map(p => [p.id, p.name]));
-  const version = ++generation;
-  checking.value = true;
-  reports.value = [];
-  try {
-    for (let index = 0; index < ids.length; index += 4) {
-      const batch = ids.slice(index, index + 4);
-      progress.value = `Checking ${index + batch.length}/${ids.length}…`;
-      try {
-        const rows = await window.api.checkInterest(batch, state.meta.myClub);
-        if (version !== generation) break;
-        for (const id of batch) {
-          state.interestTrials.set(id, rows[id]);
-          const value = rows[id][state.interestKind];
-          reports.value.push(`${names.get(id) || id} · ${value.startsWith('Unavailable:') ? value : trialLabel(value)}`);
-        }
-      } catch (error) {
-        if (version !== generation) break;
-        if (batch.length !== 1) throw error;
-        const id = batch[0];
-        const message = String(error);
-        const ownPlayer = message.includes('Player already at this club');
-        if (!ownPlayer && !/Expected one player and one linked manager, found \d+ and 1\./.test(message)) throw error;
-        const status = ownPlayer ? 'Already at club' : 'Unavailable: player not uniquely identified in this save';
-        state.interestTrials.set(id, { transfer: status, loan: status });
-        reports.value.push(`${names.get(id) || id} · ${status}`);
-      }
-    }
-  } catch (error) {
-    if (version === generation) reports.value.push(String(error).replace(/^.*?Error: /g, ''));
-  } finally {
-    checking.value = false;
-    progress.value = '';
-    if (state.filters.gameInterest) applyFilters();
-  }
-}
 const f = state.filters;
 type SavedFilter = { name: string; filters: Record<string, unknown>; metaViewPos: string | null; histPeriod?: string };
 const savedFilters = ref<SavedFilter[]>([]);
@@ -97,6 +45,11 @@ const selectedPreset = ref('');
 const advancedOpen = ref(false);
 type AttributeFilterDraft = { k: string; min: string; max: string };
 const staffMode = computed(() => props.mode === 'staff');
+const sidebarRanges = computed(() => [
+  { label: 'Age', min: 'ageMin', max: 'ageMax', visible: true },
+  { label: 'Meta', min: 'metaMin', max: 'metaMax', visible: !staffMode.value && !state.hideMeta },
+  { label: 'PA Meta', min: 'metaPaMin', max: 'metaPaMax', visible: !staffMode.value && !state.hideMeta && !state.hideCapa },
+] as const);
 
 const PLAYER_ATTRIBUTE_SECTIONS = [
   { label: 'Goalkeeping', keys: ['AerialReach', 'CommandOfArea', 'Communication', 'Eccentricity', 'FirstTouch', 'Handling', 'Kicking', 'OneOnOnes', 'Passing', 'Punching', 'Reflexes', 'RushingOut', 'Throwing', 'Technique'] },
@@ -228,6 +181,8 @@ const filters = reactive({
   contract: String(f.contract || (f.freeOnly ? 'free' : '')),
   staffRole: String(f.staffRole ?? ''),
   euOnly: Boolean(f.euOnly),
+  ukIrelandOnly: Boolean(f.ukIrelandOnly),
+  overseasOnly: Boolean(f.overseasOnly),
   recruitableOnly: f.recruitableOnly !== false,
   shortlistOnly: Boolean(f.shortlistOnly),
   myClubOnly: Boolean(f.myClubOnly),
@@ -276,6 +231,8 @@ function readDraftFromStore() {
     contract: String(f.contract || (f.freeOnly ? 'free' : '')),
     staffRole: String(f.staffRole ?? ''),
     euOnly: Boolean(f.euOnly),
+    ukIrelandOnly: Boolean(f.ukIrelandOnly),
+    overseasOnly: Boolean(f.overseasOnly),
     recruitableOnly: f.recruitableOnly !== false,
     shortlistOnly: Boolean(f.shortlistOnly),
     myClubOnly: Boolean(f.myClubOnly),
@@ -476,7 +433,6 @@ function clampInt(value: unknown, fallback: number, min: number, max: number): n
 let commitTimer = 0;
 onDeactivated(() => {
   window.clearTimeout(commitTimer);
-  stopChecks();
 });
 onBeforeUnmount(() => window.clearTimeout(commitTimer));
 
@@ -522,6 +478,8 @@ function commitNow(): void {
     f.contract = filters.contract as typeof f.contract;
     f.staffRole = filters.staffRole;
     f.euOnly = filters.euOnly;
+    f.ukIrelandOnly = filters.ukIrelandOnly;
+    f.overseasOnly = filters.overseasOnly;
     f.recruitableOnly = filters.recruitableOnly;
     f.shortlistOnly = filters.shortlistOnly;
     f.myClubOnly = filters.myClubOnly;
@@ -595,7 +553,7 @@ const active = computed(() => ({
     filters.feeMin !== '' || filters.feeMax !== '' ||
     filters.wageMin !== '' || filters.wageMax !== '' ||
     filters.foot !== '' || filters.advF.some(isAttributeRangeActive),
-  origin: filters.nat.trim() !== '' || filters.div.trim() !== '' || filters.euOnly,
+  origin: filters.nat.trim() !== '' || filters.div.trim() !== '' || nationOptions.some(({key}) => filters[key]),
   staffRole: filters.staffRole !== '' || filters.recruitableOnly,
   availability:
     (filters.myClubOnly && state.mode !== 'myplayer') ||
@@ -608,7 +566,7 @@ const active = computed(() => ({
     filters.gender !== '' ||
     filters.transferStatus !== '' ||
     filters.contract !== '' ||
-    filters.gameInterest !== '',
+    filters.gameInterest !== '' || f.interestInTransfer || f.interestInLoan,
   development:
     !staffMode.value &&
     !state.hideCapa &&
@@ -648,6 +606,8 @@ function reset(): void {
     contract: '',
     staffRole: '',
     euOnly: false,
+    ukIrelandOnly: false,
+    overseasOnly: false,
     recruitableOnly: true,
     shortlistOnly: false,
     myClubOnly: false,
@@ -693,6 +653,8 @@ function reset(): void {
     contract: '',
     staffRole: '',
     euOnly: false,
+    ukIrelandOnly: false,
+    overseasOnly: false,
     recruitableOnly: true,
     shortlistOnly: false,
     myClubOnly: false,
@@ -703,6 +665,8 @@ function reset(): void {
     loanStatus: '',
     gameInterest: '',
     growthMin: null,
+    interestInTransfer: false,
+    interestInLoan: false,
     growthMax: null,
     newOnly: false,
     advF: [],
@@ -749,6 +713,8 @@ function loadPreset(): void {
     valueMin: null, valueMax: null, feeMin: null, feeMax: null,
     wageMin: null, wageMax: null, setForReleaseOnly: false,
     notForSaleOnly: false, loanStatus: '', advF: [],
+    interestInTransfer: false, interestInLoan: false,
+    ukIrelandOnly: false, overseasOnly: false,
   }, presetFilters);
   if (!f.contract && f.freeOnly) f.contract = 'free';
   if (!f.transferStatus && f.listedOnly) f.transferStatus = 'any';
@@ -775,6 +741,7 @@ function loadPreset(): void {
     gender: String(f.gender ?? ''), transferStatus: String(f.transferStatus ?? ''),
     contract: String(f.contract ?? ''), staffRole: String(f.staffRole ?? ''),
     euOnly: Boolean(f.euOnly), recruitableOnly: Boolean(f.recruitableOnly),
+    ukIrelandOnly: Boolean(f.ukIrelandOnly), overseasOnly: Boolean(f.overseasOnly),
     shortlistOnly: Boolean(f.shortlistOnly), myClubOnly: Boolean(f.myClubOnly), freeOnly: false,
     listedOnly: false,
     setForReleaseOnly: Boolean(f.setForReleaseOnly), notForSaleOnly: Boolean(f.notForSaleOnly),
@@ -809,8 +776,6 @@ function deletePreset(): void {
 }
 
 onBeforeUnmount(() => window.clearTimeout(commitTimer));
-defineExpose({ checkSelected, checking, progress });
-const wailsHost = window.api?.host === 'wails';
 </script>
 
 <template>
@@ -901,9 +866,9 @@ const wailsHost = window.api?.host === 'wails';
           </div>
         </div>
       </label>
-      <label class="flex cursor-pointer items-center gap-2 text-slate-300">
-        <UiCheckbox v-model="filters.euOnly" aria-label="EU/EEA only" @change="commitNow()" />
-        EU/EEA only
+      <label v-for="item in nationOptions" :key="item.key" :title="item.title" class="flex cursor-pointer items-center gap-2 text-slate-300">
+        <UiCheckbox v-model="filters[item.key]" :aria-label="item.label" @update:model-value="commitNow()" />
+        {{ item.label }}
       </label>
     </section>
 
@@ -958,14 +923,14 @@ const wailsHost = window.api?.host === 'wails';
     </label>
 
     <section class="flex flex-col gap-1.5">
-      <h3 class="text-xs font-bold uppercase tracking-wider text-slate-500">Age</h3>
-      <div class="flex flex-col gap-1 text-slate-400">
-        <div class="flex items-center gap-1">
-          <UiInput v-model="filters.ageMin" class="min-w-0 flex-1 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-200 outline-none placeholder:text-slate-600 focus:border-emerald-400" inputmode="numeric" placeholder="Min" @input="commit()" />
+      <template v-for="range in sidebarRanges" :key="range.min">
+        <h3 v-if="range.visible" class="text-xs font-bold uppercase tracking-wider text-slate-500">{{ range.label }}</h3>
+        <div v-if="range.visible" class="flex items-center gap-1 text-slate-400">
+          <UiInput v-model="filters[range.min]" :aria-label="`${range.label} minimum`" class="min-w-0 flex-1 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-200 outline-none placeholder:text-slate-600 focus:border-emerald-400" :inputmode="range.min === 'ageMin' ? 'numeric' : 'decimal'" placeholder="Min" @input="commit()" />
           <span class="text-slate-600">to</span>
-          <UiInput v-model="filters.ageMax" class="min-w-0 flex-1 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-200 outline-none placeholder:text-slate-600 focus:border-emerald-400" inputmode="numeric" placeholder="Max" @input="commit()" />
+          <UiInput v-model="filters[range.max]" :aria-label="`${range.label} maximum`" class="min-w-0 flex-1 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-200 outline-none placeholder:text-slate-600 focus:border-emerald-400" :inputmode="range.min === 'ageMin' ? 'numeric' : 'decimal'" placeholder="Max" @input="commit()" />
         </div>
-      </div>
+      </template>
       <label v-if="!staffMode && state.genderPreference === 'both'" class="flex flex-col gap-1 text-slate-400">
         Gender
         <UiSelect v-model="filters.gender" :options="genderOptions" class="w-full" aria-label="Gender" @update:model-value="commitNow" />
@@ -988,8 +953,19 @@ const wailsHost = window.api?.host === 'wails';
       </label>
     </section>
 
+    <section v-if="mode === 'players' || mode === 'shortlist'" class="mt-auto flex flex-col gap-2">
+      <label class="flex cursor-pointer items-center gap-2 text-slate-300">
+        <UiCheckbox v-model="f.interestInTransfer" :disabled="!state.interestTrials.size && !f.interestInTransfer" aria-label="Interest in Transfer" @update:model-value="applyFilters()" />
+        Interest in Transfer
+      </label>
+      <label class="flex cursor-pointer items-center gap-2 text-slate-300">
+        <UiCheckbox v-model="f.interestInLoan" :disabled="!state.interestTrials.size && !f.interestInLoan" aria-label="Interest in Loan" @update:model-value="applyFilters()" />
+        Interest in Loan
+      </label>
+    </section>
     <UiButton
-      class="mt-auto rounded border border-slate-700 px-2 py-1.5 text-slate-300 hover:bg-white/5"
+      class="rounded border border-slate-700 px-2 py-1.5 text-slate-300 hover:bg-white/5"
+      :class="{ 'mt-auto': staffMode || mode === 'myplayer' }"
       @click="reset"
     >
       Clear filters
@@ -1033,9 +1009,9 @@ const wailsHost = window.api?.host === 'wails';
                 Division / competition
                 <UiInput v-model="filters.div" class="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-200 outline-none focus:border-emerald-400" placeholder="e.g. Premier League" @input="commit()" />
               </label>
-              <label class="flex cursor-pointer items-center gap-2 text-slate-300">
-                <UiCheckbox v-model="filters.euOnly" aria-label="EU/EEA only" @change="commitNow()" />
-                EU/EEA only
+              <label v-for="item in nationOptions" :key="item.key" :title="item.title" class="flex cursor-pointer items-center gap-2 text-slate-300">
+                <UiCheckbox v-model="filters[item.key]" :aria-label="item.label" @update:model-value="commitNow()" />
+                {{ item.label }}
               </label>
             </section>
 
@@ -1161,12 +1137,6 @@ const wailsHost = window.api?.host === 'wails';
                 <label class="flex flex-col gap-1 text-slate-400">Interest type
                   <UiSelect v-model="state.interestKind" :options="[{value:'transfer',label:'Transfer'}, {value:'loan',label:'Loan'}]" aria-label="Interest type" />
                 </label>
-              </div>
-              <div v-if="!wailsHost && !staffMode && (mode === 'players' || mode === 'shortlist')" class="space-y-2 border-t border-slate-800 pt-3">
-                <UiButton class="w-full justify-start" :disabled="!selectedIds?.size || checking" :loading="checking" @click="checkSelected">{{ progress || `Check interest (${selectedIds?.size || 0})` }}</UiButton>
-                <p class="text-[11px] leading-relaxed text-slate-500">Estimated interest in {{ state.meta.myClub }}. Select players first.</p>
-                <UiButton v-if="checking" @click="stopChecks">Stop after current batch</UiButton>
-                <div class="max-h-32 overflow-y-auto text-xs text-slate-300" role="status"><p v-for="(report, index) in reports" :key="index" class="py-1">{{ report }}</p></div>
               </div>
             </section>
 

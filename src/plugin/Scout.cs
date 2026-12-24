@@ -32,6 +32,10 @@ internal static class Scout
                 {
                     switch (pipe.ReadByte())
                     {
+                        case 12:
+                            Interest.WriteResponse(pipe);
+                            pipe.WaitForPipeDrain();
+                            break;
                         case 1:
                             pipe.WriteByte(Scan() ? (byte)1 : (byte)0);
                             pipe.WaitForPipeDrain();

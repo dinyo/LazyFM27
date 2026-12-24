@@ -42,6 +42,7 @@ if ($Probe) {
     $refs += "/r:$bep\interop\UnityEngine.UIElementsModule.dll"
     $reader += "$PSScriptRoot\GameTactic.cs"
     $reader += "$PSScriptRoot\Availability.cs"
+    $reader += "$PSScriptRoot\Interest.cs"
     $refs += "/r:$bep\interop\FM.GamePlugin.dll"
     $refs += "/r:$GamePath\dotnet\Microsoft.Win32.Primitives.dll"
     $extra = foreach ($n in 'System.IO.Pipes','System.Linq','System.Threading','System.Threading.Tasks.Parallel','System.Collections.Concurrent','System.Memory','System.Text.RegularExpressions','System.Text.Encoding.Extensions','System.Runtime.Extensions') { "/r:$GamePath\dotnet\$n.dll" }

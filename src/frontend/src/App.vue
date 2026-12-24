@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { version } from '../package.json';
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router';
 import { state, loadDump } from './stores/state';
@@ -283,6 +284,7 @@ onMounted(async () => {
             <img src="/lazyfm.png" alt="" class="size-10 rounded-xl" />
             <div class="grid leading-tight">
               <span class="text-base font-bold tracking-tight text-slate-50">{{ installer ? 'BepInEx Installer' : 'LazyFM27' }}</span>
+              <span v-if="!installer" class="text-[10px] text-slate-400">ver {{ version }}</span>
             </div>
           </div>
           <template v-if="wailsHost">

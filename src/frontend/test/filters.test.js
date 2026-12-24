@@ -44,10 +44,27 @@ function player(id, { posArr = [], posProficiency, age = 20 } = {}) {
   return { id, name: `Player ${id}`, age, posArr, posProficiency };
 }
 
+test('transfer and loan checkboxes match either interested result and exclude unread players', () => {
+  const rows = [1, 2, 3, 4].map(id => player(id));
+  state.interestTrials.set(1, { transfer: 'Passed 10000', loan: 'Passed 5000' });
+  state.interestTrials.set(2, { transfer: 'Passed 5000', loan: 'Passed 10000' });
+  state.interestTrials.set(3, { transfer: 'Passed 5000', loan: 'Unavailable' });
+  try {
+    assert.deepEqual(apply(rows, { interestInTransfer: true }), [1]);
+    assert.deepEqual(apply(rows, { interestInLoan: true }), [2]);
+    assert.deepEqual(apply(rows, { interestInLoan: true, interestInTransfer: true }).sort(), [1, 2]);
+    assert.equal(apply(rows, {}).length, 4);
+  } finally {
+    state.interestTrials.clear();
+  }
+});
+
 function apply(players, filters) {
   state.mode = 'players';
   state.players = players;
   Object.assign(state.filters, {
+    interestInTransfer: false,
+    interestInLoan: false,
     pos: [],
     posMinProf: 15,
     ageMin: 0,
@@ -71,6 +88,8 @@ function apply(players, filters) {
     wageMax: null,
     gender: '',
     euOnly: false,
+    ukIrelandOnly: false,
+    overseasOnly: false,
     myClubOnly: false,
     shortlistOnly: false,
     freeOnly: false,
@@ -86,6 +105,14 @@ function apply(players, filters) {
   applyFilters();
   return state.filtered.map((p) => p.id);
 }
+
+test('UK and Ireland and overseas territories combine by union across nationalities', () => {
+  const rows = [{ natId: 765 }, { nat: ['Republic of Ireland'] }, { natIds: [390, 214394] },
+    { nat: ['Turks & Caicos Islands'] }, { natId: 129523 }, {}].map((data, id) => ({ ...player(id + 1), ...data }));
+  assert.deepEqual(apply(rows, { ukIrelandOnly: true }), [1, 2]);
+  assert.deepEqual(apply(rows, { overseasOnly: true }), [3, 4]);
+  assert.deepEqual(apply(rows, { ukIrelandOnly: true, overseasOnly: true }), [1, 2, 3, 4]);
+});
 
 test('minimum proficiency filters selected positions without disturbing other filters', () => {
   const players = [

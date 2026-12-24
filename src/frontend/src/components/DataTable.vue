@@ -52,6 +52,7 @@ const props = withDefaults(defineProps<Props>(), {
   population: 'players',
   externalOrder: false,
 });
+import { autoPreview, previewOpen } from '../lib/playerPreview';
 const supportsPlayerActions = computed(() =>
   props.population === 'players' && ['players', 'shortlist', 'myplayer'].includes(props.storageKey),
 );
@@ -559,7 +560,9 @@ function onDocPointer(e: MouseEvent): void {
 }
 
 function onDocKey(e: KeyboardEvent): void {
-  if (e.key === 'Escape') closeMenu();
+  if (e.key !== 'Escape') return;
+  if (menuOpen.value) closeMenu();
+  else if (active.value && supportsPlayerActions.value && !e.defaultPrevented) previewOpen.value = false;
   if (props.selectable && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a' &&
       scroller.value?.contains(document.activeElement) &&
       !(e.target as HTMLElement)?.closest('input,textarea,select,[contenteditable="true"]')) {
@@ -644,7 +647,17 @@ function rowId(row: any, index: number): number {
   return typeof value === 'number' ? value : index;
 }
 
+function togglePreview(event: KeyboardEvent): void {
+  if (!supportsPlayerActions.value || !state.selected || menuOpen.value) return;
+  event.preventDefault();
+  if (!event.repeat) previewOpen.value = !previewOpen.value;
+}
+
 function onRowClick(e: MouseEvent, row: any, index: number): void {
+  if (supportsPlayerActions.value && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+    if (selectedId.value === rowId(row, index)) previewOpen.value = !previewOpen.value;
+    else if (autoPreview.value) previewOpen.value = true;
+  }
   if (document.activeElement !== scroller.value) scroller.value?.focus({ preventScroll: true });
   if (!e.ctrlKey && !e.metaKey && !e.shiftKey && selectedId.value === rowId(row, index) &&
       (!props.selectable || (props.selectedIds.size === 1 && props.selectedIds.has(rowId(row, index))))) {
@@ -757,6 +770,7 @@ const menuStyle = computed<CSSProperties>(() => ({
     </div>
     <div
       ref="scroller"
+      @keydown.space.self="togglePreview"
       tabindex="0"
       class="min-h-0 flex-1 overflow-auto rounded-md border border-slate-700 bg-slate-900"
       @scroll.passive="onScroll"

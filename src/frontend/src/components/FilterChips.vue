@@ -5,6 +5,7 @@ import UiIcon from './ui/UiIcon.vue';
 // own slice of `state.filters` in place; the sidebar watches the store and
 // syncs its local inputs from there, so no direct sidebar coupling is needed.
 import { computed } from 'vue';
+import { nationOptions } from '../lib/nationGroups';
 import { applyFilters, resetFilters, state } from '../stores/state';
 
 interface Chip {
@@ -120,14 +121,8 @@ const chips = computed<Chip[]>(() => {
     });
   }
 
-  if (f.euOnly) {
-    out.push({
-      key: 'euOnly',
-      label: 'EU/EEA only',
-      clear: () => {
-        f.euOnly = false;
-      },
-    });
+  for (const { key, label } of nationOptions) {
+    if (f[key]) out.push({ key, label, clear: () => { f[key] = false; } });
   }
 
   if (f.gender) {
@@ -152,6 +147,8 @@ const chips = computed<Chip[]>(() => {
     });
   }
 
+  if (f.interestInTransfer) out.push({ key: 'interestInTransfer', label: 'Interest in Transfer', clear: () => { f.interestInTransfer = false; } });
+  if (f.interestInLoan) out.push({ key: 'interestInLoan', label: 'Interest in Loan', clear: () => { f.interestInLoan = false; } });
   if (f.gameInterest) {
     out.push({
       key: 'gameInterest',

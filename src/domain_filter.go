@@ -1,6 +1,8 @@
 package main
 
 import (
+	_ "embed"
+	"encoding/json"
 	"fmt"
 	"math"
 	"sort"
@@ -15,6 +17,35 @@ import (
 var positionRank = map[string]int{
 	"GK": 0, "DR": 1, "DC": 2, "DL": 3, "WBR": 4, "WBL": 5, "DM": 6,
 	"MR": 7, "MC": 8, "ML": 9, "AMR": 10, "AMC": 11, "AML": 12, "ST": 13,
+}
+
+//go:embed frontend/src/lib/nationGroups.json
+var nationGroupData []byte
+
+func selectedNationFilter(filters object) func(object) bool {
+	if filters["ukIrelandOnly"] != true && filters["overseasOnly"] != true {
+		return nil
+	}
+	var groups map[string][]string
+	if err := json.Unmarshal(nationGroupData, &groups); err != nil {
+		panic(err)
+	}
+	selected := map[string]bool{}
+	for key, values := range groups {
+		if filters[key] == true {
+			for _, value := range values {
+				selected[strings.ToLower(value)] = true
+			}
+		}
+	}
+	return func(player object) bool {
+		return anyNationality(player, func(value any) bool {
+			if id, ok := domainNumber(value); ok {
+				return selected[strconv.FormatFloat(id, 'f', -1, 64)]
+			}
+			return selected[strings.ToLower(strings.TrimSpace(stringValue(value)))]
+		})
+	}
 }
 
 type indexedDomainPlayer struct {
@@ -55,6 +86,8 @@ func (a *App) ApplyDomainFilters(request object) ([]any, error) {
 		shortlist[idKey(value)] = true
 	}
 	interestTrials := asObject(request["interestTrials"])
+	checkTransfer := !isStaff && !isMyPlayer && len(interestTrials) > 0 && filters["interestInTransfer"] == true
+	checkLoan := !isStaff && !isMyPlayer && len(interestTrials) > 0 && filters["interestInLoan"] == true
 	history := asObject(request["history"])
 	historyMap := asObject(history["map"])
 	if historyMap == nil {
@@ -71,6 +104,7 @@ func (a *App) ApplyDomainFilters(request object) ([]any, error) {
 
 	search := foldDomain(strings.TrimSpace(stringValue(filters["search"])))
 	nation := foldDomain(strings.TrimSpace(stringValue(filters["nat"])))
+	matchesNation := selectedNationFilter(filters)
 	division := foldDomain(strings.TrimSpace(stringValue(filters["div"])))
 	positionFilter := stringSet(asSlice(filters["pos"]))
 	threshold := clamp(parseIntDefault(filters["posMinProf"], 15), 1, 20)
@@ -265,12 +299,22 @@ func (a *App) ApplyDomainFilters(request object) ([]any, error) {
 				}
 			}
 		}
+		if checkTransfer || checkLoan {
+			row := asObject(interestTrials[id])
+			if !(checkTransfer && interestLabel(stringValue(row["transfer"])) == "Interested") &&
+				!(checkLoan && interestLabel(stringValue(row["loan"])) == "Interested") {
+				continue
+			}
+		}
 		if selectedInterest != "" {
 			personInterest := asObject(interestTrials[id])
 			value := stringValue(personInterest[stringValue(request["interestKind"])])
 			if interestLabel(value) != selectedInterest {
 				continue
 			}
+		}
+		if matchesNation != nil && !matchesNation(player) {
+			continue
 		}
 		if filters["euOnly"] == true && domain["eu"] != true {
 			continue

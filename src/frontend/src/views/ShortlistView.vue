@@ -7,8 +7,11 @@ import { state, loadGameShortlist, saveShortlist } from '../stores/state';
 import DataTable from '../components/DataTable.vue';
 import type { Column } from '../components/DataTable.vue';
 import FilterSidebar from '../components/FilterSidebar.vue';
+import GetInterest from '../components/GetInterest.vue';
 import PlayerPreview from '../components/PlayerPreview.vue';
-import { trialColumn } from '../lib/interestTrial';
+import PreviewToggle from '../components/PreviewToggle.vue';
+import { previewOpen } from '../lib/playerPreview';
+import { interestColumns } from '../lib/interestTrial';
 import EmptyState from '../components/EmptyState.vue';
 import { fmtMoney, fmtWage, fmtDate } from '../lib/format';
 import { fmtPlayingTime, playingTimeScore } from '../lib/playing-time';
@@ -69,13 +72,13 @@ const columns: Column[] = [
       return fmtMeta(m);
     },
   },
-  { key: 'valueBefore', label: 'Value before', width: 115, align: 'right', format: (_v, row) => fmtMoney(valueBefore(row)) },
   { key: 'expires', label: 'Expires', width: 110, format: (_v, row) => fmtDate(row.expires) },
   { key: 'wage', label: 'Wage', width: 100, align: 'right', format: (_v, row) => fmtWage(row.wage) },
+  { key: 'valueBefore', label: 'Value before', width: 115, align: 'right', defHidden: true, format: (_v, row) => fmtMoney(valueBefore(row)) },
   { key: 'value', label: 'Value', width: 155, align: 'right', format: (_v, row) => fmtMoney(row.value) },
-  { key: 'minimumFeeReleaseClause', label: 'Minimum fee release clause', width: 190, align: 'right', format: (_v, row) => fmtMoney(row.minimumFeeReleaseClause) },
+  { key: 'minimumFeeReleaseClause', label: 'Min. Release Fee', width: 140, align: 'right', format: (_v, row) => fmtMoney(row.minimumFeeReleaseClause) },
   { key: 'fee', label: 'Asking price', width: 175, align: 'right', format: (_v, row) => fmtMoney(row.fee) },
-  trialColumn,
+  ...interestColumns,
   {
     key: 'playingTimeHappiness',
     label: 'Playing time',
@@ -181,6 +184,7 @@ onUnmounted(() => window.clearTimeout(noticeTimer));
   <section class="flex h-full min-h-0 flex-col gap-2">
     <div class="flex flex-wrap items-center gap-2 rounded-md border border-slate-700 bg-slate-900 p-2 text-xs">
       <UiInput v-model="shortlistName" class="w-40" aria-label="Shortlist name" placeholder="Shortlist name" />
+      <GetInterest :selected-ids="selectedIds" />
       <UiButton class="hover:bg-white/5" :loading="fileAction === 'export'" :disabled="!selectedIds.size || !!fileAction || loadingGameShortlist" @click="exportFmf()">Export selected</UiButton>
       <UiButton class="hover:bg-white/5" :loading="fileAction === 'export'" :disabled="!state.shortlist.size || !!fileAction || loadingGameShortlist" @click="exportFmf([...state.shortlist])">Export all</UiButton>
       <UiButton class="hover:bg-white/5" :loading="fileAction === 'import'" :disabled="!!fileAction || loadingGameShortlist" @click="importFmf">Import .fmf</UiButton>
@@ -192,10 +196,11 @@ onUnmounted(() => window.clearTimeout(noticeTimer));
       <UiButton class="hover:bg-white/5" :disabled="!selectedIds.size" @click="selectedIds = new Set(); state.selected = null">Clear selection</UiButton>
       <span v-if="notice" class="ml-auto text-emerald-300">{{ notice }}</span>
       <span v-else class="ml-auto text-slate-400">{{ state.shortlist.size }} shortlisted</span>
+      <PreviewToggle />
     </div>
     <div class="flex min-h-0 flex-1 gap-3">
       <div class="flex w-64 shrink-0 flex-col gap-2">
-        <FilterSidebar mode="shortlist" :selected-ids="wailsHost ? undefined : selectedIds" class="min-h-0 flex-1" />
+        <FilterSidebar mode="shortlist" class="min-h-0 flex-1" />
       </div>
       <div class="flex min-h-0 min-w-0 flex-1 gap-3">
         <div class="flex min-h-0 min-w-0 flex-1 flex-col gap-2">
@@ -211,7 +216,7 @@ onUnmounted(() => window.clearTimeout(noticeTimer));
             @update:selected-ids="selectedIds = $event"
           />
         </div>
-        <PlayerPreview v-if="state.mode === 'shortlist' && state.selected" :player="state.selected" @close="state.selected = null" />
+        <PlayerPreview v-if="state.mode === 'shortlist' && previewOpen && state.selected" :player="state.selected" @close="previewOpen = false" />
       </div>
     </div>
   </section>

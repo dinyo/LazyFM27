@@ -14,6 +14,8 @@ export interface Column {
   sticky?: boolean;
   /** Hidden until the user enables it from the header menu. */
   defHidden?: boolean;
+  /** Always shown regardless of the user's column visibility settings. */
+  forceVisible?: boolean;
   /** Leading shortlist toggle column (★). No sort, resize, drag or hide. */
   star?: boolean;
 }
@@ -94,6 +96,7 @@ function writeJson(key: string, value: unknown): void {
 
 const savedOrder = ref<string[]>([]);
 const hiddenKeys = ref<Set<string>>(new Set());
+const stickyKeys = ref<Set<string>>(new Set());
 const colWidths = ref<Record<string, number>>({});
 
 /**
@@ -131,12 +134,22 @@ function mergeOrder(columns: Column[], saved: string[]): string[] {
 }
 
 function loadConfig(): void {
-  const saved = readJson<{ order?: unknown; hidden?: unknown }>(cfgKey.value);
+  const saved = readJson<{ order?: unknown; hidden?: unknown; sticky?: unknown; pinVersion?: number }>(cfgKey.value);
   const rawOrder = saved && Array.isArray(saved.order) ? saved.order.filter((k): k is string => typeof k === 'string') : null;
   const keys = new Set(dataColumns.value.map((c) => c.key));
   const hidden = new Set<string>();
+  const sticky = new Set<string>(saved && Array.isArray(saved.sticky)
+    ? saved.sticky.filter((k): k is string => typeof k === 'string' && keys.has(k))
+    : []);
 
   if (rawOrder) {
+    // Migrate the old default sequence without resetting custom column layouts.
+    const firstMeta = rawOrder.indexOf('meta_GK');
+    const afterMeta = rawOrder.indexOf('meta_pa_ST') + 1;
+    if (firstMeta >= 0 && afterMeta > firstMeta &&
+        rawOrder.slice(afterMeta, afterMeta + 4).join(',') === 'clubRep,worldRep,height,foot') {
+      rawOrder.splice(firstMeta, 0, ...rawOrder.splice(afterMeta, 4));
+    }
     savedOrder.value = rawOrder;
     if (saved && Array.isArray(saved.hidden)) {
       for (const key of saved.hidden) {
@@ -151,9 +164,13 @@ function loadConfig(): void {
     savedOrder.value = dataColumns.value.map((c) => c.key);
     for (const col of dataColumns.value) if (col.defHidden) hidden.add(col.key);
   }
-  // The sticky name column can never be hidden.
-  for (const col of dataColumns.value) if (col.sticky) hidden.delete(col.key);
+  // Older builds accidentally pinned every mandatory column.
+  for (const col of dataColumns.value) {
+    if (col.sticky || (col.forceVisible && !saved?.pinVersion)) sticky.delete(col.key);
+    if (col.sticky || col.forceVisible || sticky.has(col.key)) hidden.delete(col.key);
+  }
   hiddenKeys.value = hidden;
+  stickyKeys.value = sticky;
 }
 
 function loadWidths(): void {
@@ -170,8 +187,10 @@ function loadWidths(): void {
 function saveConfig(): void {
   const keys = new Set(dataColumns.value.map((c) => c.key));
   writeJson(cfgKey.value, {
+    pinVersion: 1,
     order: mergedOrder.value,
     hidden: [...hiddenKeys.value].filter((k) => keys.has(k)),
+    sticky: [...stickyKeys.value].filter((k) => keys.has(k)),
   });
 }
 
@@ -199,10 +218,12 @@ watch(
     const known = new Set(savedOrder.value);
     const next = new Set(hiddenKeys.value);
     for (const col of dataColumns.value) {
-      if (col.sticky) next.delete(col.key);
+      if (col.sticky || col.forceVisible) next.delete(col.key);
       else if (!known.has(col.key) && col.defHidden) next.add(col.key);
     }
     hiddenKeys.value = next;
+    const available = new Set(dataColumns.value.map((c) => c.key));
+    stickyKeys.value = new Set([...stickyKeys.value].filter((k) => available.has(k)));
   },
 );
 
@@ -220,8 +241,12 @@ const visibleColumns = computed<Column[]>(() => {
   const ordered = mergedOrder.value
     .map((key) => byKey.get(key))
     .filter((c): c is Column => Boolean(c))
-    .filter((c) => c.sticky || !hiddenKeys.value.has(c.key));
-  return [...ordered.filter((c) => c.sticky), ...ordered.filter((c) => !c.sticky)];
+    .filter((c) => c.sticky || c.forceVisible || !hiddenKeys.value.has(c.key));
+  return [
+    ...ordered.filter(c => c.sticky),
+    ...ordered.filter(c => !c.sticky && isSticky(c)),
+    ...ordered.filter(c => !isSticky(c)),
+  ];
 });
 
 /** The optional leading shortlist star column, rendered separately from the data columns. */
@@ -240,9 +265,25 @@ const stickyLeft = computed(() => (starColumn.value ? STAR_W : 0));
 /** The star column is pinned at the far left; the name column clears it. */
 const starLeft = computed(() => 0);
 
-/** Sticky columns sit above the scrolling cells; the left offset clears the star column. */
+const pinnedColumns = computed(() => visibleColumns.value.filter((c) => isSticky(c)));
+const stickyOffsets = computed(() => {
+  const out = new Map<string, number>();
+  let left = stickyLeft.value;
+  for (const col of pinnedColumns.value) {
+    out.set(col.key, left);
+    left += widthOf(col);
+  }
+  return out;
+});
+
+function isSticky(col: Column): boolean {
+  return col.sticky || stickyKeys.value.has(col.key);
+}
+
+/** Sticky columns sit above the scrolling cells, ordered next to the name column. */
 function stickyStyle(col: Column, z: number): CSSProperties {
-  return col.sticky ? { left: `${stickyLeft.value}px`, zIndex: z } : {};
+  if (!isSticky(col)) return {};
+  return { left: `${stickyOffsets.value.get(col.key) ?? stickyLeft.value}px`, zIndex: z };
 }
 
 function headerStyle(col: Column): CSSProperties {
@@ -480,6 +521,8 @@ function onDragStart(e: DragEvent, col: Column): void {
 }
 
 function onDragOver(e: DragEvent, col: Column): void {
+  const from = columnByKey(dragKey.value);
+  if (!from || col.sticky || isSticky(from) !== isSticky(col)) return;
   e.preventDefault();
   if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
   dropKey.value = col.key;
@@ -496,24 +539,18 @@ function onDragEnd(): void {
 
 function onDrop(e: DragEvent, col: Column): void {
   e.preventDefault();
-  const fromKey = e.dataTransfer?.getData('text/plain') || dragKey.value;
+  const fromKey = dragKey.value;
   onDragEnd();
   if (!fromKey || fromKey === col.key) return;
   const from = dataColumns.value.find((c) => c.key === fromKey);
-  if (!from || from.sticky) return;
+  if (!from || from.sticky || col.sticky || isSticky(from) !== isSticky(col)) return;
 
   const order = mergedOrder.value.slice();
   const fi = order.indexOf(fromKey);
-  if (fi < 0) return;
+  const ti = order.indexOf(col.key);
+  if (fi < 0 || ti < 0) return;
   order.splice(fi, 1);
-  // Dropping onto the sticky name column appends to the end (it stays pinned front).
-  if (col.sticky) {
-    order.push(fromKey);
-  } else {
-    const ti = order.indexOf(col.key);
-    if (ti < 0) return;
-    order.splice(ti, 0, fromKey);
-  }
+  order.splice(ti, 0, fromKey);
   savedOrder.value = order;
   saveConfig();
 }
@@ -522,9 +559,12 @@ function onDrop(e: DragEvent, col: Column): void {
 const menuOpen = ref(false);
 const menuPos = ref({ x: 0, y: 0 });
 const menuEl = ref<HTMLElement | null>(null);
+const rowMenuEl = ref<HTMLElement | null>(null);
 const MENU_W = 210;
 
-function openMenu(e: MouseEvent): void {
+function openMenu(e: MouseEvent, col?: Column): void {
+  columnMenuKey.value = col?.key ?? '';
+  rowMenuOpen.value = false;
   const estimatedH = Math.min(380, dataColumns.value.length * 26 + 70);
   menuPos.value = {
     x: Math.max(4, Math.min(e.clientX, window.innerWidth - MENU_W - 8)),
@@ -537,9 +577,26 @@ function closeMenu(): void {
   menuOpen.value = false;
 }
 
-function onToggleColumn(key: string, checked: boolean): void {
+const columnMenuKey = ref('');
+const rowMenuOpen = ref(false);
+const rowMenuPos = ref({ x: 0, y: 0 });
+const rowMenuRow = ref<any>(null);
+const ROW_MENU_W = 190;
+
+function toggleSticky(key: string): void {
   const col = columnByKey(key);
   if (!col || col.sticky) return;
+  const next = new Set(stickyKeys.value);
+  if (next.has(key)) next.delete(key);
+  else next.add(key);
+  stickyKeys.value = next;
+  closeMenu();
+  saveConfig();
+}
+
+function onToggleColumn(key: string, checked: boolean): void {
+  const col = columnByKey(key);
+  if (!col || col.forceVisible || isSticky(col)) return;
   const next = new Set(hiddenKeys.value);
   if (checked) next.delete(col.key);
   else next.add(col.key);
@@ -549,19 +606,57 @@ function onToggleColumn(key: string, checked: boolean): void {
 
 function resetColumns(): void {
   savedOrder.value = dataColumns.value.map((c) => c.key);
-  hiddenKeys.value = new Set(dataColumns.value.filter((c) => c.defHidden && !c.sticky).map((c) => c.key));
+  hiddenKeys.value = new Set(dataColumns.value.filter((c) => c.defHidden && !c.sticky && !c.forceVisible).map((c) => c.key));
+  stickyKeys.value = new Set();
   saveConfig();
   closeMenu();
 }
 
+function openRowMenu(e: MouseEvent, row: any): void {
+  if (!supportsPlayerActions.value) return;
+  e.preventDefault();
+  e.stopPropagation();
+  menuOpen.value = false;
+  rowMenuRow.value = row;
+  rowMenuPos.value = {
+    x: Math.max(4, Math.min(e.clientX, window.innerWidth - ROW_MENU_W - 8)),
+    y: Math.max(4, Math.min(e.clientY, window.innerHeight - 110)),
+  };
+  rowMenuOpen.value = true;
+}
+
+function rowShortlistAction(add: boolean): void {
+  const row = rowMenuRow.value;
+  rowMenuOpen.value = false;
+  if (!row) return;
+  const ids = props.selectedIds.size ? props.selectedIds : [rowId(row, 0)];
+  const before = state.shortlist.size;
+  for (const id of ids) {
+    if (add) state.shortlist.add(id);
+    else state.shortlist.delete(id);
+  }
+  const changed = Math.abs(state.shortlist.size - before);
+  if (changed) saveShortlist();
+  if (!add && (state.mode === 'shortlist' || state.filters.shortlistOnly)) {
+    emit('update:selectedIds', new Set());
+    if (!state.shortlist.has(state.selected?.id)) state.selected = null;
+  }
+  notify(`${changed} ${changed === 1 ? 'player' : 'players'} ${add ? 'added to' : 'removed from'} shortlist`, 'success');
+}
+
+function closeMenus(): void {
+  menuOpen.value = false;
+  rowMenuOpen.value = false;
+}
+
 function onDocPointer(e: MouseEvent): void {
-  if (!menuOpen.value) return;
-  if (menuEl.value && !menuEl.value.contains(e.target as Node)) closeMenu();
+  if (menuOpen.value && menuEl.value && !menuEl.value.contains(e.target as Node)) closeMenu();
+  if (rowMenuOpen.value && rowMenuEl.value && !rowMenuEl.value.contains(e.target as Node)) rowMenuOpen.value = false;
 }
 
 function onDocKey(e: KeyboardEvent): void {
   if (e.key === 'Escape') {
-    if (menuOpen.value) closeMenu();
+    if (menuOpen.value || rowMenuOpen.value) closeMenus();
     else if (active.value && supportsPlayerActions.value && !e.defaultPrevented) previewOpen.value = false;
     return;
   }
@@ -796,18 +891,19 @@ const menuStyle = computed<CSSProperties>(() => ({
               v-for="col in visibleColumns"
               :key="col.key"
               role="button"
-              :tabindex="0"
+              tabindex="0"
               :aria-sort="ariaSort(col.key)"
               :draggable="!col.sticky && !isResizing"
                class="group sticky top-0 cursor-pointer select-none overflow-hidden whitespace-nowrap border-b border-slate-700 bg-slate-800 px-2 py-1.5 font-medium"
                :class="[
-                 col.sticky ? 'left-0 z-30 border-r' : 'z-20',
+                 isSticky(col) ? 'z-30 border-r' : 'z-20',
                  col.align === 'right' ? 'text-right' : '',
                  col.key === sortKey ? 'text-emerald-300' : '',
                 dragKey === col.key ? 'opacity-50' : '',
                 dropKey === col.key && dragKey !== col.key ? 'bg-white/10' : '',
               ]"
               :style="headerStyle(col)"
+              @contextmenu.prevent.stop="openMenu($event, col)"
               @click="onHeaderClick($event, col)"
               @keydown.enter="onHeaderKey($event, col)"
               @keydown.space="onHeaderKey($event, col)"
@@ -852,6 +948,7 @@ const menuStyle = computed<CSSProperties>(() => ({
             ]"
             :style="{ height: ROW_H + 'px' }"
             @mousedown="preventSelectionOnModifiedClick"
+            @contextmenu="openRowMenu($event, row)"
             @click="onRowClick($event, row, start + i)"
           >
             <td
@@ -876,8 +973,8 @@ const menuStyle = computed<CSSProperties>(() => ({
               :key="col.key"
                 class="overflow-hidden text-ellipsis whitespace-nowrap px-2"
                 :class="[
-                  col.sticky ? 'sticky border-r border-slate-700' : '',
-                  col.sticky ? (selectedIds.has(rowId(row, start + i)) || selectedId === rowId(row, start + i) ? 'bg-emerald-950' : 'bg-slate-900 group-hover:bg-slate-800') : '',
+                  isSticky(col) ? 'sticky border-r border-slate-700' : '',
+                  isSticky(col) ? (selectedIds.has(rowId(row, start + i)) || selectedId === rowId(row, start + i) ? 'bg-emerald-950' : 'bg-slate-900 group-hover:bg-slate-800') : '',
                   col.align === 'right' ? 'text-right tabular-nums' : '',
                   metricClass(col, row),
                 ]"
@@ -914,16 +1011,23 @@ const menuStyle = computed<CSSProperties>(() => ({
       :style="menuStyle"
       @contextmenu.prevent
     >
+      <template v-if="columnMenuKey && columnByKey(columnMenuKey) && !columnByKey(columnMenuKey)?.sticky">
+        <div class="truncate border-b border-slate-700 px-2 py-1 text-xs font-semibold text-slate-200">{{ columnByKey(columnMenuKey)?.label }}</div>
+        <UiButton variant="ghost" class="w-full justify-start text-left" @click="toggleSticky(columnMenuKey)">
+          {{ isSticky(columnByKey(columnMenuKey)!) ? 'Unpin from left' : 'Sticky to left' }}
+        </UiButton>
+        <div class="border-t border-slate-700" />
+      </template>
       <div class="px-2 py-1 text-xs uppercase tracking-wide text-slate-400">Columns</div>
       <label
         v-for="col in mergedOrder"
         :key="col"
         class="flex cursor-pointer items-center gap-2 px-2 py-1 hover:bg-white/5"
-        :class="{ 'cursor-not-allowed opacity-50': Boolean(columnByKey(col)?.sticky) }"
+        :class="{ 'cursor-not-allowed opacity-50': isSticky(columnByKey(col)!) }"
       >
         <UiCheckbox
           :model-value="!hiddenKeys.has(col)"
-          :disabled="Boolean(columnByKey(col)?.sticky)"
+          :disabled="columnByKey(col)?.forceVisible || isSticky(columnByKey(col)!)"
           :aria-label="`Show ${columnByKey(col)?.label ?? col}`"
           @update:model-value="onToggleColumn(col, Boolean($event))"
         />
@@ -938,6 +1042,24 @@ const menuStyle = computed<CSSProperties>(() => ({
           Reset columns
         </UiButton>
       </div>
+    </div>
+
+    <div
+      v-if="rowMenuOpen && rowMenuRow"
+      ref="rowMenuEl"
+      class="fixed z-50 rounded-md border border-slate-700 bg-slate-900 py-1 text-xs shadow-lg shadow-black/40"
+      :style="{ left: rowMenuPos.x + 'px', top: rowMenuPos.y + 'px', width: ROW_MENU_W + 'px' }"
+      @contextmenu.prevent
+    >
+      <div class="truncate border-b border-slate-700 px-2 py-1 font-semibold text-slate-200">
+        {{ selectedIds.size ? `${selectedIds.size} selected` : rowMenuRow.name }}
+      </div>
+      <UiButton variant="ghost" class="w-full justify-start text-left" @click="rowShortlistAction(true)">
+        Add to shortlist
+      </UiButton>
+      <UiButton variant="ghost" class="w-full justify-start text-left" @click="rowShortlistAction(false)">
+        Remove from shortlist
+      </UiButton>
     </div>
   </div>
 </template>

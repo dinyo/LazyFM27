@@ -22,11 +22,49 @@ globalThis.window = { api: {} };
 
 const { state } = await import('../src/stores/state.ts');
 const m = await import('../src/lib/models.ts');
-const { default: metaV2 } = await import('../src/presets/meta_v2.ts');
+const { default: matchLab } = await import('../src/presets/match_lab.ts');
 
-test('Meta v2 normalizes all positions and rewards position-specific strengths', () => {
+test('Match Lab defaults to baseline 8 and a natural-position maximum of 100', () => {
   freshState();
-  m.applyMetaPreset(metaV2);
+  for (const pos of ['GK', 'DC', 'DL', 'DM', 'MC', 'ML', 'AMR', 'ST']) {
+    const score = value => m.metaScore({ posArr: [pos], attrs: attrs(value), pressure: value });
+    assert.equal(score(8), 0);
+    assert.ok(Math.abs(score(20) - 100) < 1e-6, pos);
+  }
+});
+
+test('Match Lab uses study curves, ignores unknown Vision and keeps negative scores', () => {
+  freshState();
+  m.applyMetaPreset(matchLab);
+  const score = extra => m.metaScore({ posArr: ['AMR'], attrs: attrs(8, extra) });
+  const gain = (key, from) => score({ [key]: from + 1 }) - score({ [key]: from });
+  assert.ok(gain('JumpingReach', 10) > gain('JumpingReach', 6));
+  assert.ok(gain('Pace', 10) > gain('Pace', 14));
+  assert.ok(gain('Stamina', 2) > gain('Stamina', 5));
+  assert.equal(gain('WorkRate', 9), 0);
+  assert.ok(score({ Anticipation: 1 }) < 0);
+  assert.equal(score({ Vision: 0 }), 0);
+  assert.ok(score({ Pace: 12, Acceleration: 12, JumpingReach: 15, Vision: 0, Strength: 4,
+    WorkRate: 9, Finishing: 2, Balance: 6, Dribbling: 4, Stamina: 4, Concentration: 2, Anticipation: 1 }) > 0);
+});
+
+test('Meta and Meta PA prioritize proficiency, then score, unless a position is selected', () => {
+  freshState();
+  const player = {
+    ...striker(1, 8, { JumpingReach: 20 }),
+    posArr: ['AMR', 'MR'], posProficiency: { AMR: 20, MR: 19, DC: 1 },
+  };
+  for (const score of [m.metaScore, m.metaPaScore]) {
+    assert.equal(score(player), score(player, 'AMR'));
+    assert.ok(score(player, 'DC') > score(player));
+    const tied = { ...striker(2, 8, { JumpingReach: 20 }), posProficiency: { AMR: 20, DC: 20 } };
+    assert.equal(score(tied), score(tied, 'DC'));
+  }
+});
+
+test('Match Lab rewards position-specific strengths', () => {
+  freshState();
+  m.applyMetaPreset(matchLab);
   const score = (pos, value, extra = {}) => m.metaScore({
     ...striker(1, value, extra), posArr: [pos], pressure: value,
   });

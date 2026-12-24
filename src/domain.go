@@ -52,6 +52,7 @@ type metaSegment struct {
 }
 
 type metaPreset struct {
+	ignoreZero       bool
 	baseline         float64
 	profBaseline     float64
 	coefficients     map[string]map[string][]metaSegment
@@ -334,7 +335,7 @@ func (a *App) SetDomainHistory(data object) (object, error) {
 
 func metaDomainPatch(domain object) object {
 	keys := []string{
-		"meta", "metaGroup", "metaByPosition", "metaPa", "metaPaGroup", "metaPaByPosition",
+		"meta", "metaPosition", "metaGroup", "metaByPosition", "metaPa", "metaPaGroup", "metaPaByPosition",
 	}
 	patch := object{}
 	for _, key := range keys {
@@ -680,46 +681,33 @@ func enrichPlayerWithContext(player object, preset *metaPreset, context domainEn
 			metaPaByPosition[pos] = score
 		}
 	}
-	bestPosition := ""
-	bestScore := math.Inf(-1)
-	for _, pos := range positions {
-		score, exists := metaByPosition[pos]
-		if !exists {
-			continue
+	// Keep every position available for manual selection. Only the default
+	// columns prioritize proficiency, breaking ties by their own score.
+	preferred := func(scores map[string]float64) (any, any, string) {
+		bestPos := ""
+		var bestProf, bestScore float64
+		for _, pos := range positions {
+			score, ok := scores[pos]
+			if !ok {
+				continue
+			}
+			prof := asFloat(proficiency[pos])
+			if bestPos == "" || prof > bestProf || (prof == bestProf && score > bestScore) {
+				bestPos, bestProf, bestScore = pos, prof, score
+			}
 		}
-		if score > bestScore {
-			bestPosition, bestScore = pos, score
+		if bestPos == "" {
+			return nil, nil, ""
 		}
+		return bestScore, metaGroup[bestPos], bestPos
 	}
-	bestPaPosition := ""
-	bestPaScore := math.Inf(-1)
-	for _, pos := range positions {
-		score, exists := metaPaByPosition[pos]
-		if !exists {
-			continue
-		}
-		if score > bestPaScore {
-			bestPaPosition, bestPaScore = pos, score
-		}
-	}
-	var best any
-	var bestGroup any
-	if bestPosition != "" {
-		best, bestGroup = bestScore, metaGroup[bestPosition]
-	}
-	var bestPa any
-	if bestPaPosition != "" {
-		bestPa = bestPaScore
-	}
-	var bestPaGroup any
-	if bestPaPosition != "" {
-		bestPaGroup = metaGroup[bestPaPosition]
-	}
+	best, bestGroup, bestPos := preferred(metaByPosition)
+	bestPa, bestPaGroup, _ := preferred(metaPaByPosition)
 	nationLabel := playerNationLabel(player)
 	player["_domain"] = object{
 		"age": age, "free": free, "teamGroup": group,
 		"metaByPosition": metaByPosition, "metaGroupByPosition": metaGroup,
-		"meta": best, "metaGroup": bestGroup, "metaPaByPosition": metaPaByPosition,
+		"meta": best, "metaPosition": bestPos, "metaGroup": bestGroup, "metaPaByPosition": metaPaByPosition,
 		"metaPa": bestPa, "metaPaGroup": bestPaGroup,
 		"eu": isEuPlayer(player), "clubLabel": playerClubLabel(player),
 		"nationLabel": nationLabel,
@@ -1002,6 +990,7 @@ func compileMetaPreset(data object) (*metaPreset, error) {
 		profRange = 5
 	}
 	result := &metaPreset{
+		ignoreZero: data["ignore_zero_attributes"] == true,
 		baseline: baseline, profBaseline: profBaseline,
 		coefficients:     map[string]map[string][]metaSegment{},
 		profCoefficients: map[string][]metaSegment{},
@@ -1133,7 +1122,7 @@ func calculateGroupScore(player object, attrs object, preset *metaPreset, group,
 			return value, ok && value > 0 && value <= 20
 		}
 		value, ok := domainNumber(attrs[attr])
-		return value, ok
+		return value, ok && (!preset.ignoreZero || value != 0)
 	}
 	sum, hasAny := 0.0, false
 	for attr, segments := range weights {

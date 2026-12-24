@@ -1,14 +1,12 @@
 <script setup lang="ts">
 import UiFileInput from '../ui/UiFileInput.vue';
 import UiButton from '../ui/UiButton.vue';
-import { onMounted, ref } from 'vue';
-import { applyPreset, activeKey, activePreset, builtIns, initPresets, loadBuiltIn, resetBuiltIn, type PresetData } from '../../lib/presets';
+import { ref } from 'vue';
+import { applyPreset, activeKey, activePreset, builtIns, presetBusy, presetError, loadBuiltIn, resetBuiltIn, type PresetData } from '../../lib/presets';
 import WeightEditor from './WeightEditor.vue';
 
 const editorOpen = ref(false);
 const error = ref('');
-
-onMounted(initPresets);
 
 async function onFile(e: Event) {
   const input = e.target as HTMLInputElement;
@@ -27,7 +25,7 @@ async function onFile(e: Event) {
 </script>
 
 <template>
-  <section class="space-y-3">
+  <fieldset class="min-w-0 space-y-3" :disabled="presetBusy" :aria-busy="presetBusy">
     <div class="flex items-center justify-between gap-3">
       <h3 class="text-xs font-bold uppercase tracking-wider text-slate-400">Meta preset</h3>
       <span class="rounded-full border border-sky-500/40 bg-sky-500/10 px-2 py-0.5 text-xs text-sky-300">
@@ -73,8 +71,9 @@ async function onFile(e: Event) {
         <UiFileInput accept="application/json,.json" aria-label="Import preset JSON" @change="onFile" />
       </label>
     </div>
-    <p v-if="error" class="text-xs text-rose-300">{{ error }}</p>
+    <p v-if="presetBusy" role="status" class="text-xs text-sky-300">Updating player scores…</p>
+    <p v-if="error || presetError" role="alert" class="text-xs text-rose-300">{{ error || presetError }}</p>
 
     <WeightEditor v-model:open="editorOpen" />
-  </section>
+  </fieldset>
 </template>

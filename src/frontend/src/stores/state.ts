@@ -17,6 +17,7 @@ import {
   isOnLoan,
   isRecruitableStaff,
   metaPaScore,
+  metaPosition,
   metaScore,
   monthsUntil,
   normalizeMetaPosition,
@@ -112,6 +113,7 @@ type FilterState = {
   nat: string;
   div: string;
   pos: string[];
+  syncMetaFromPosition: boolean;
   posMinProf: number;
   ageMin: number;
   ageMax: number;
@@ -166,6 +168,7 @@ function createFilterDefaults(): FilterState {
     nat: '',
     div: '',
     pos: [],
+    syncMetaFromPosition: false,
     posMinProf: 15,
     ageMin: 0,
     ageMax: 99,
@@ -438,6 +441,8 @@ function sortValue(p: any, key: string): number | string | null {
       return natsLabel(p);
     case 'eu':
       return isEu(p) ? 1 : 0;
+    case 'meta_pos':
+      return metaPosition(p);
     case 'meta':
       return metaScore(p);
     case 'metapa':
@@ -457,6 +462,8 @@ function sortValue(p: any, key: string): number | string | null {
     case 'fee':
       return p.fee ?? null;
     default:
+      if (key.startsWith('meta_pa_')) return metaPaScore(p, key.slice(8));
+      if (key.startsWith('meta_')) return metaScore(p, key.slice(5));
       return p[key] ?? null;
   }
 }
@@ -518,6 +525,14 @@ watch(
   ],
   persist,
 );
+
+export function refreshPresetViews(): void {
+  if (!state.dataReady) return;
+  // Rows are markRaw. A shallow list replacement wakes cached squad views
+  // and invalidates row-based rankings without duplicating player objects.
+  state.players = markRaw(state.players.slice());
+  if (FILTER_TAB_MODES.has(state.mode) && state.mode !== 'staff') applyFilters();
+}
 
 /** Filter and sort the active row set. No DOM access: views render `state.filtered`. */
 export function applyFilters(): void {

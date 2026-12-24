@@ -1,6 +1,7 @@
 // Player and staff models. Logic and constants are ported from the FM27 feature
 // scripts; only the presentation/DOM parts were left behind.
 import { rowsById, state } from '../stores/state';
+import matchLab from '../presets/match_lab';
 import { fmtMoney } from './format';
 
 // ---------- labels ----------
@@ -1262,13 +1263,14 @@ interface Preset {
   maxScores: Record<string, number>;
   maxScore: number;
   playerFields: Record<string, string>;
+  ignoreZeroAttributes: boolean;
 }
 
 let META_PRESET: Preset | null = null;
 export let metaRevision = 0;
 
 function getPreset(): Preset {
-  if (!META_PRESET) applyMetaPreset(metaV2);
+  if (!META_PRESET) applyMetaPreset(matchLab);
   return META_PRESET as Preset;
 }
 
@@ -1388,6 +1390,7 @@ export function applyMetaPreset(data: any): void {
     maxScores,
     maxScore: Math.max(0, ...Object.values(maxScores)),
     playerFields: data.player_fields || {},
+    ignoreZeroAttributes: data.ignore_zero_attributes === true,
   };
   metaRevision += 1;
   const seen = new Set<any>();
@@ -1396,6 +1399,7 @@ export function applyMetaPreset(data: any): void {
       if (seen.has(p)) continue;
       seen.add(p);
       delete p._meta;
+      delete p._metaPosition;
       delete p._metaPa;
       delete p._metaByView;
       delete p._metaPaByView;
@@ -1423,7 +1427,8 @@ function pointsContribution(
       const raw = p[fields[attr]];
       return raw != null && raw > 0 && raw <= 20 ? raw : null;
     }
-    return attrs && attrs[attr] != null ? attrs[attr] : null;
+    const value = attrs?.[attr];
+    return value == null || (preset.ignoreZeroAttributes && value === 0) ? null : value;
   };
   let sum = 0;
   let hasAny = false;
@@ -1570,7 +1575,13 @@ export function metaScoresByPosition(p: any, attrs: Record<string, number> | nul
     .sort((a, b) => b.effectiveMeta - a.effectiveMeta);
 }
 
-/** Best (or explicitly requested) position meta score. */
+// Rows are already sorted by effective score, so retain the first on ties.
+function preferredPosition(rows: PositionScore[]): PositionScore | undefined {
+  return rows.reduce<PositionScore | undefined>((best, row) =>
+    !best || (row.prof ?? 0) > (best.prof ?? 0) ? row : best, undefined);
+}
+
+/** Highest-proficiency (or explicitly requested) position meta score. */
 export function metaScore(p: any, pos?: string | null): number | null {
   const view = normalizeMetaPosition(pos ?? state.metaViewPos);
   if (p?._domain) {
@@ -1590,7 +1601,8 @@ export function metaScore(p: any, pos?: string | null): number | null {
       return null;
     }
     const rows = metaScoresByPosition(p, p.attrs);
-    const chosen = rows[0];
+    const chosen = preferredPosition(rows);
+    p._metaPosition = chosen?.pos ?? null;
     p._metaGroup = chosen?.group ?? null;
     p._meta = chosen?.effectiveMeta ?? null;
     return p._meta;
@@ -1614,6 +1626,13 @@ export function metaScore(p: any, pos?: string | null): number | null {
   p._metaGroup = chosen?.group ?? null;
   groupCache[view] = p._metaGroup;
   return (cache[view] = chosen?.effectiveMeta ?? null);
+}
+
+export function metaPosition(p: any): string | null {
+  if (state.metaViewPos) return state.metaViewPos;
+  if (p._domain) return p._domain.metaPosition || null;
+  metaScore(p);
+  return p._metaPosition ?? null;
 }
 
 export function metaGroup(p: any): string | null {
@@ -1654,7 +1673,7 @@ export function metaPaScore(p: any, pos?: string | null): number | null {
       return cur;
     }
     const rows = metaScoresByPosition(p, proj);
-    const best = rows[0] ?? null;
+    const best = preferredPosition(rows);
     p._metaPaGroup = best && best.effectiveMeta > cur ? best.group : metaGroup(p);
     p._metaPa = best ? Math.max(cur, best.effectiveMeta) : cur;
     return p._metaPa;
@@ -1873,5 +1892,4 @@ export function applyDomainResults(results: Record<string, Record<string, any>>)
 
 // fmtMoney is re-exported so views can import one model module for cell values.
 export { fmtMoney };
-import metaV2 from '../presets/meta_v2';
 

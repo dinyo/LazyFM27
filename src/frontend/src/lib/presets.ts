@@ -1,8 +1,9 @@
-import { computed, reactive } from 'vue';
+import { computed, reactive, ref } from 'vue';
+import { refreshPresetViews } from '../stores/state';
 import original from '../presets/default_original.json';
 import gkMod from '../presets/default_gk_mod.json';
 import newMethod from '../presets/default_new_method.json';
-import metaV2 from '../presets/meta_v2';
+import matchLab from '../presets/match_lab';
 import direct from '../presets/default_direct.json';
 import * as models from './models';
 
@@ -16,6 +17,7 @@ export type Synergy = {
 export type PresetData = {
   name: string;
   baseline: number;
+  ignore_zero_attributes?: boolean;
   proficiency_baseline?: number;
   group_scale?: Record<string, number>;
   proficiency_test?: {
@@ -37,10 +39,10 @@ const asPreset = (json: unknown): PresetData => JSON.parse(JSON.stringify(json))
 /** The first preset is the default when no saved selection exists. */
 export const builtIns: BuiltIn[] = [
   {
-    key: 'default_meta_v2',
-    label: 'FM27 Meta v2',
-    note: 'Default. Position-specific weights and diminishing returns for selected attributes.',
-    data: asPreset(metaV2),
+    key: 'default_match_lab',
+    label: 'FM27 Match Lab',
+    note: 'Default. Based on Match Lab studies 12 and 13b. MC and WM use estimated weights.',
+    data: asPreset(matchLab),
   },
   {
     key: 'default_new_method',
@@ -69,6 +71,10 @@ function readStored(): PresetData | null {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<PresetData>;
+    if (parsed?.name === 'FM27 Meta v2') {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(matchLab));
+      return matchLab;
+    }
     return parsed && parsed.baseline != null && parsed.position_weights ? (parsed as PresetData) : null;
   } catch {
     return null;
@@ -83,38 +89,34 @@ const current = reactive<{ data: PresetData; source: string }>({
 export const activePreset = computed(() => current.data);
 export const activeKey = computed(() => current.source);
 
-// The scoring engine lives in lib/models. Older builds may expose a different setter name,
-// so bridge defensively without requiring a new export from that module.
-const bridge = models as unknown as {
-  applyMetaPreset?: (data: PresetData) => void;
-  setMetaPreset?: (data: PresetData) => void;
-  applyDomainResults?: (results: Record<string, Record<string, any>>) => void;
-};
-function pushToModels(data: PresetData) {
-  if (typeof window !== 'undefined') {
-    window.__lazyfmDomainPreset = data as unknown as Record<string, any>;
-  }
-  bridge.applyMetaPreset?.(data);
-  bridge.setMetaPreset?.(data);
-  if (typeof window !== 'undefined' && window.api?.setDomainPreset) {
-    void window.api.setDomainPreset(data as unknown as Record<string, any>)
-      .then((results) => bridge.applyDomainResults?.(results))
-      .catch(() => {
-        // The browser-only and legacy hosts use the local presentation fallback.
-      });
-  }
-}
+export const presetBusy = ref(false);
+export const presetError = ref('');
 
 /** Install a preset, persist it and refresh every cached score. */
-export function applyPreset(data: PresetData, source = 'custom'): void {
-  current.data = asPreset(data);
-  current.source = source;
+export async function applyPreset(data: PresetData, source = 'custom'): Promise<void> {
+  if (presetBusy.value) return;
+  presetBusy.value = true;
+  presetError.value = '';
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(current.data));
-  } catch {
-    /* storage unavailable */
+    const next = asPreset(data);
+    const results = await window.api?.setDomainPreset?.(next);
+    // Publish the revision only once the rows contain the new scores.
+    if (results) models.applyDomainResults(results);
+    models.applyMetaPreset(next);
+    window.__lazyfmDomainPreset = next;
+    current.data = next;
+    current.source = source;
+    refreshPresetViews();
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      presetError.value = 'Preset applied, but could not be saved.';
+    }
+  } catch (err) {
+    presetError.value = `Could not apply preset: ${err instanceof Error ? err.message : String(err)}`;
+  } finally {
+    presetBusy.value = false;
   }
-  pushToModels(current.data);
 }
 export function loadBuiltIn(key: string): void {
   const preset = builtIns.find((b) => b.key === key);
@@ -126,7 +128,9 @@ export function resetBuiltIn(key: string): void {
 }
 /** Call once at startup so models and the UI agree on the active preset. */
 export function initPresets(): void {
-  pushToModels(current.data);
+  // loadSnapshot sends this preset to Go on startup.
+  window.__lazyfmDomainPreset = current.data;
+  models.applyMetaPreset(current.data);
 }
 
 /** Pairwise synergy bonus from the active preset (clamped, saturating between from and to). */
@@ -155,15 +159,4 @@ export function synergyBonus(p: { attrs?: Record<string, number>; _metaGroup?: s
   return total;
 }
 
-/**
- * Synergy-aware meta scoring hook. `metaScore` in lib/models reads the active preset, so a
- * preset with synergies is already accounted for there; on builds whose scorer predates
- * preset bridging we add the pairwise bonus locally instead.
- */
-export function metaScoreWithSynergy(p: any): number | null {
-  const base = models.metaScore(p);
-  if (base == null) return null;
-  const modelsAppliesSynergy =
-    typeof bridge.applyMetaPreset === 'function' || typeof bridge.setMetaPreset === 'function';
-  return modelsAppliesSynergy ? base : base + synergyBonus(p);
-}
+export const metaScoreWithSynergy = models.metaScore;

@@ -10,7 +10,8 @@ import FilterSidebar from '../components/FilterSidebar.vue';
 import GetInterest from '../components/GetInterest.vue';
 import PlayerPreview from '../components/PlayerPreview.vue';
 import PreviewToggle from '../components/PreviewToggle.vue';
-import { previewOpen } from '../lib/playerPreview';
+import { displayAllMeta, previewOpen } from '../lib/playerPreview';
+import { allMetaColumns, metaPositionColumn } from '../lib/metaColumns';
 import { interestColumns } from '../lib/interestTrial';
 import EmptyState from '../components/EmptyState.vue';
 import { fmtMoney, fmtWage, fmtDate } from '../lib/format';
@@ -31,7 +32,7 @@ import {
   valueBefore,
 } from '../lib/models';
 
-const columns: Column[] = [
+const columns = computed<Column[]>(() => [
   { key: 'sl', label: 'Shortlist', width: 34, star: true },
   { key: 'name', label: 'Name', width: 180, sticky: true },
   { key: 'age', label: 'Age', width: 50, align: 'right', format: (_v, row) => String(getAge(row) ?? '–') },
@@ -52,6 +53,7 @@ const columns: Column[] = [
       return g == null ? '–' : (g > 0 ? '+' : '') + String(g);
     },
   },
+  metaPositionColumn,
   {
     key: 'meta',
     label: 'Meta',
@@ -91,7 +93,8 @@ const columns: Column[] = [
   { key: 'worldRep', label: 'World Rep', width: 85, align: 'right', defHidden: true },
   { key: 'height', label: 'Height', width: 70, align: 'right', defHidden: true, format: (v) => (v ? v + ' cm' : '–') },
   { key: 'foot', label: 'Foot', width: 75, defHidden: true, format: (_v, row) => footLabel(row) },
-];
+  ...(displayAllMeta.value ? allMetaColumns : []),
+]);
 
 const rows = computed<any[]>((previous) => state.mode === 'shortlist' ? state.filtered : previous ?? []);
 const selectedIds = ref<Set<number>>(new Set());

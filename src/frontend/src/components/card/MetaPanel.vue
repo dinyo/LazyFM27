@@ -13,7 +13,7 @@ import UiSelect from '../ui/UiSelect.vue';
 const props = withDefaults(defineProps<{ player: any; compact?: boolean }>(), { compact: false });
 
 const items: Record<string, string> = {
-  best: 'Best position',
+  best: 'Highest proficiency',
   ...Object.fromEntries(META_POSITIONS.map((p) => [p, p])),
 };
 const positionOptions = Object.entries(items).map(([value, label]) => ({ value, label }));
@@ -21,6 +21,7 @@ const positionOptions = Object.entries(items).map(([value, label]) => ({ value, 
 const viewPos = computed({
   get: () => state.metaViewPos || 'best',
   set: (v: string) => {
+    state.filters.syncMetaFromPosition = false;
     state.metaViewPos = v === 'best' ? null : normalizeMetaPosition(v);
     try { localStorage.setItem('fm27ms_metaviewpos', state.metaViewPos || ''); } catch { /* storage unavailable */ }
     // Scores already have separate caches per position; changing the view does

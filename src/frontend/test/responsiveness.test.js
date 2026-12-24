@@ -67,6 +67,27 @@ test('ability sorting preserves ties, negative ratings and missing values; repea
   state.filters.paMin = 0;
 });
 
+test('position columns use the exact reference and sort numeric Meta and PA independently', async () => {
+  const { allMetaColumns, metaPositionColumn } = await import('../src/lib/metaColumns.ts');
+  assert.equal(allMetaColumns.length, 28);
+  assert.deepEqual([0, 13, 14, 27].map(i => allMetaColumns[i].label), ['GK', 'ST', 'PA GK', 'PA ST']);
+  state.players = markRaw([2, -3, 10].map((value, i) => ({
+    id: i + 1, name: 'Player', _domain: { metaPosition: 'AMC', metaGroup: 'AM',
+      metaByPosition: { ST: value }, metaPaByPosition: { ST: 20 - value } },
+  })));
+  assert.equal(metaPositionColumn.sortValue(state.players[0]), 'AMC');
+  state.metaViewPos = 'ST';
+  assert.equal(metaPositionColumn.sortValue(state.players[0]), 'ST');
+  state.metaViewPos = null;
+  state.sortDir = -1;
+  for (const [key, expected] of [['meta_ST', [3, 1, 2]], ['meta_pa_ST', [2, 1, 3]]]) {
+    state.sortKey = key;
+    applyFilters();
+    await flush();
+    assert.deepEqual(state.filtered.map(p => p.id), expected);
+  }
+});
+
 test('row indexes are reused and patches target both players and staff', () => {
   const player = { id: 1 };
   const staff = { id: 2 };

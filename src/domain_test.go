@@ -5,6 +5,51 @@ import (
 	"testing"
 )
 
+func TestMatchLabSkipsUnknownAttributes(t *testing.T) {
+	preset, err := compileMetaPreset(object{
+		"baseline": 8, "ignore_zero_attributes": true,
+		"group_scale": object{"AM": 1},
+		"position_weights": object{"AM": object{"Vision": 12, "Pace": 12}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	player := object{"attrs": object{"Vision": 0, "Pace": 7}}
+	if score, ok := scoreForGroup(player, preset, "AM", "AMR"); !ok || score != -1 {
+		t.Fatalf("expected only Pace contribution, got %v, ok=%v", score, ok)
+	}
+}
+
+func TestMetaDefaultPrioritizesProficiency(t *testing.T) {
+	preset, err := compileMetaPreset(object{
+		"baseline": 8, "group_scale": object{"AM": 1, "DC": 1},
+		"position_weights": object{"AM": object{"Pace": 12}, "DC": object{"JumpingReach": 12}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for prof, want := range map[int]float64{1: -2, 19: -2, 20: 10} {
+		p := object{
+			"posProficiency": object{"AMR": 20, "DC": prof},
+			"attrs":          object{"Pace": 6, "JumpingReach": 18},
+		}
+		enrichPlayer(p, preset, object{})
+		d := asObject(p["_domain"])
+		wantPosition := "AMR"
+		if prof == 20 {
+			wantPosition = "DC"
+		}
+		if metaDomainPatch(d)["metaPosition"] != wantPosition {
+			t.Fatalf("expected %s in preset update, got %v", wantPosition, d["metaPosition"])
+		}
+		for _, key := range []string{"meta", "metaPa"} {
+			if d[key] != want || asObject(d[key+"ByPosition"])["DC"] != 10.0 {
+				t.Errorf("%s at DC proficiency %d: got %v, want %v; DC should remain selectable", key, prof, d[key], want)
+			}
+		}
+	}
+}
+
 func TestCompileMetaPresetAndScore(t *testing.T) {
 	preset, err := compileMetaPreset(object{
 		"baseline":             8,

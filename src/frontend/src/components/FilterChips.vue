@@ -57,6 +57,7 @@ const chips = computed<Chip[]>(() => {
       label: `Meta position: ${state.metaViewPos}`,
       clear: () => {
         state.metaViewPos = null;
+        f.syncMetaFromPosition = false;
       },
     });
   }
@@ -67,6 +68,7 @@ const chips = computed<Chip[]>(() => {
       label: `Position: ${f.pos.join(', ')}`,
       clear: () => {
         f.pos = [];
+        if (f.syncMetaFromPosition) state.metaViewPos = null;
       },
     });
   }

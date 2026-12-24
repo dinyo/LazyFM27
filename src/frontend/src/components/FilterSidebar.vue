@@ -365,7 +365,7 @@ const savedFilterOptions = computed(() => [
   ...savedFilters.value.map((preset) => ({ value: preset.name, label: preset.name })),
 ]);
 const metaPositionOptions = computed(() => [
-  { value: '', label: 'Best' },
+  { value: '', label: 'Highest proficiency' },
   ...META_POSITIONS.map((pos) => ({ value: pos, label: `${pos} — ${POS_TO_META_GROUP[pos]}` })),
 ]);
 const staffRoleOptions = computed(() => [
@@ -512,6 +512,7 @@ function commitNow(): void {
 /** Change the position used for meta display and re-apply. */
 function onMetaViewChange(value?: string): void {
   state.metaViewPos = normalizeMetaPosition(value || '');
+  f.syncMetaFromPosition = false;
   applyFilters();
 }
 
@@ -525,8 +526,18 @@ function togglePos(code: string): void {
   const i = filters.pos.indexOf(code);
   if (i >= 0) filters.pos.splice(i, 1);
   else filters.pos.push(code);
+  if (f.syncMetaFromPosition) state.metaViewPos = filters.pos.at(-1) ?? null;
   commitNow();
 }
+
+const syncMetaFromPosition = computed({
+  get: () => f.syncMetaFromPosition,
+  set(enabled: boolean) {
+    f.syncMetaFromPosition = enabled;
+    state.metaViewPos = enabled ? filters.pos.at(-1) ?? null : null;
+    applyFilters();
+  },
+});
 
 function isSelected(code: string): boolean {
   return filters.pos.includes(code);
@@ -623,6 +634,7 @@ function reset(): void {
     advF: attributeDraftsFrom([]),
   });
   state.metaViewPos = null;
+  f.syncMetaFromPosition = false;
   Object.assign(f, {
     search: '',
     nat: '',
@@ -711,7 +723,7 @@ function loadPreset(): void {
   Object.assign(f, {
     heightMin: 0, heightMax: 999, foot: '',
     valueMin: null, valueMax: null, feeMin: null, feeMax: null,
-    wageMin: null, wageMax: null, setForReleaseOnly: false,
+    wageMin: null, wageMax: null, setForReleaseOnly: false, syncMetaFromPosition: false,
     notForSaleOnly: false, loanStatus: '', advF: [],
     interestInTransfer: false, interestInLoan: false,
     ukIrelandOnly: false, overseasOnly: false,
@@ -915,6 +927,10 @@ onBeforeUnmount(() => window.clearTimeout(commitTimer));
           </text>
         </g>
       </svg>
+      <label v-if="!staffMode" class="flex cursor-pointer items-center gap-2 self-center text-xs text-slate-400">
+        <UiCheckbox v-model="syncMetaFromPosition" aria-label="Set selected position as meta reference" />
+        Use selected position for Meta
+      </label>
     </section>
 
     <label v-if="!staffMode" class="flex items-center justify-between gap-2 text-slate-400">
@@ -1060,6 +1076,10 @@ onBeforeUnmount(() => window.clearTimeout(commitTimer));
                   {{ position.code }}
                 </UiButton>
               </div>
+              <label class="flex cursor-pointer items-center gap-2 text-slate-300">
+                <UiCheckbox v-model="syncMetaFromPosition" aria-label="Use selected position for Meta" />
+                Use selected position for Meta
+              </label>
             </section>
 
             <section class="space-y-3 rounded-lg border border-slate-800 bg-slate-950/40 p-3">

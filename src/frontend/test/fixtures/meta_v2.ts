@@ -1,4 +1,4 @@
-import type { PresetData } from '../lib/presets';
+import type { PresetData } from '../../src/lib/presets';
 
 // Relative scouting priorities, not measured match coefficients.
 // https://fm-arena.com/threads/player-attributes.59/

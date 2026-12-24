@@ -11,7 +11,9 @@ Tested only on Windows, Steam, and FM 27.2.1
 ## Feature
 
 - Go on Holiday / Vacation, but matches still credited to the manager.
-- Meta Scoring.
+- Meta Scoring defaults to FM27 Match Lab. Saved selections take precedence. Choose **Meta preset → FM27 Match Lab → Load** to switch.
+
+  Based on [Fm-Match-Lab studies](https://github.com/caiograco289/Fm-Match-Lab/tree/main/docs/studies) 12 and 13b. Scores are relative to attributes of 8 at natural proficiency; negative values are possible. Unknown attributes (0) are skipped. The maximum is 100. MC averages DM and AM; WM averages FB and AM. AM includes central and wide attackers. Curve scaling, conversion, pressure and proficiency adjustments are estimates. These studies predate 27.2.1.
 - Best XI with an on-possession tactic imported from the open game or built as a custom tactic.
 - Set first XI in game from Best XI
 - Get interest of a player. (beta, crash potential)

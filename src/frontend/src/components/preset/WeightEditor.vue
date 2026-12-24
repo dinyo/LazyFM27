@@ -37,14 +37,14 @@ function setFrom(attr: string, i: number, v: number) {
   edit(attr, (l) => {
     l[i].from = Math.max(1, Math.min(20, v || 1));
     l[0].to = 20;
-    for (let j = 1; j < l.length; j++) l[j].to = l[j - 1].from - 1;
+    for (let j = 1; j < l.length; j++) l[j].to = l[j - 1].from;
   });
 }
 function addSeg(attr: string) {
   edit(attr, (l) => {
     const last = l[l.length - 1];
     if (last.from <= 1) return;
-    l.push({ from: 1, to: Math.max(0, last.from - 1), pts: 0 });
+    l.push({ from: 1, to: last.from, pts: 0 });
   });
 }
 function removeSeg(attr: string, i: number) { edit(attr, (l) => { if (l.length > 1) l.splice(i, 1); }); }

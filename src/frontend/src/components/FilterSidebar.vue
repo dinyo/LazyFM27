@@ -17,7 +17,7 @@ import {
   staffRoleKeys,
 } from '../lib/models';
 
-// Pitch node layout, copied from superscout24 (viewBox 0 0 100 104).
+// Pitch node layout (viewBox 0 0 100 104).
 const POSITIONS: Array<{ code: string; x: number; y: number }> = [
   { code: 'GK', x: 50, y: 93 },
   { code: 'DR', x: 76, y: 78 },
@@ -459,8 +459,8 @@ function commitNow(): void {
     f.search = filters.search.trim();
     f.nat = filters.nat.trim();
     f.pos = [...filters.pos];
-     // Match superscout24's live input handler: an empty value becomes the
-     // lowest valid threshold, while reset/restore explicitly uses 15.
+     // An empty live value becomes the lowest valid threshold, while
+     // reset/restore explicitly uses 15.
      f.posMinProf = clampInt(filters.posMinProf, 1, 1, 20);
     f.ageMin = num(filters.ageMin, 0);
     f.ageMax = num(filters.ageMax, 99);

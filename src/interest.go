@@ -38,6 +38,7 @@ func (a *App) CheckInterest(ids []uint32, club string) (object, error) {
 		return nil, errors.New("another FM request is running")
 	}
 	defer a.scan.Unlock()
+	a.waitDomainRestore()
 	a.mu.RLock()
 	clubID := interestClub(a.domainSnapshot, club)
 	a.mu.RUnlock()

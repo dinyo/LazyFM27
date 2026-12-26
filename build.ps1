@@ -1,5 +1,27 @@
 param([switch]$Fast, [string]$GamePath)
 $ErrorActionPreference = 'Stop'
+
+function Resolve-GamePath {
+    param([string]$Explicit)
+    if ($Explicit) { return $Explicit }
+    $pref = Join-Path $env:LOCALAPPDATA 'LazyFM27\last-game-folder.txt'
+    if (Test-Path $pref) {
+        $saved = (Get-Content $pref -Raw).Trim()
+        if ($saved -and (Test-Path (Join-Path $saved 'fm_Data\Plugins\x86_64\game_plugin.dll'))) { return $saved }
+    }
+    $steamRoots = @()
+    foreach ($key in 'HKCU:\Software\Valve\Steam', 'HKLM:\SOFTWARE\WOW6432Node\Valve\Steam') {
+        try {
+            $p = (Get-ItemProperty -Path $key -ErrorAction Stop).SteamPath
+            if ($p) { $steamRoots += $p }
+        } catch {}
+    }
+    foreach ($root in $steamRoots) {
+        $candidate = Join-Path $root 'steamapps\common\Football Manager 27'
+        if (Test-Path (Join-Path $candidate 'fm_Data\Plugins\x86_64\game_plugin.dll')) { return $candidate }
+    }
+    throw 'FM 27 folder not found. Pass -GamePath "<FM 27 folder>" or open the app and select FM 27 first.'
+}
 $source = Join-Path $PSScriptRoot 'src'
 $tools = Join-Path $PSScriptRoot '.tools'
 $output = if ($Fast) { 'dist\fast\LazyFM27' } else { 'dist\LazyFM27' }
@@ -33,9 +55,7 @@ try {
 New-Item $output -ItemType Directory -Force | Out-Null
 $exe = Join-Path $output 'LazyFM27.exe'
 $flags = if ($Fast) { '-H windowsgui' } else { '-H windowsgui -s -w' }
-if (!$GamePath) {
-    $GamePath = (Get-Content "$env:LOCALAPPDATA\FM27HolidayCredit\last-game-folder.txt" -Raw).Trim()
-}
+$GamePath = Resolve-GamePath $GamePath
 $plugin = Join-Path $output 'LazyFM27.dll'
 & "$source\plugin\build.ps1" -GamePath $GamePath -Output $plugin -Tools $tools
 $flags += " -X main.pluginSHA256=$((Get-FileHash $plugin).Hash)"

@@ -1,9 +1,9 @@
 {
-  "_name": "FM27 MetaScout Direct (empirical, all positions unified)",
+  "_name": "LazyFM27 Direct (empirical, all positions unified)",
   "_source": "Outfield weights use measured points improvement on a 38-match season (attr 8→20, except JumpingReach 8→17). GK weights are scaled 1.8x to bring the all-20 GK score in line with the all-20 outfield score. Proficiency: Natural(20) vs Accomplished(15) = +6 pts over 38 matches.",
   "_note": "Points-contribution engine. score = Σ (attr−8) × (pts_test / (group_scale × test_range)) + (prof−20) × coeff_prof. Baseline 8, proficiency baseline 20 (Natural = no effect). Outfield scale=10, GK scale=1.",
 
-  "name": "FM27 MetaScout Direct",
+  "name": "LazyFM27 Direct",
 
   "baseline": 8,
   "proficiency_baseline": 20,

@@ -1,7 +1,7 @@
-namespace FM27MetaScout.ReaderApp;
+namespace LazyFM27.ReaderApp;
 
 /// <summary>
-/// Output hooks for the standalone FM27 MetaScout reader. The scan core knows nothing
+/// Output hooks for the standalone LazyFM27 reader. The scan core knows nothing
 /// about consoles or windows: it reports progress and problems through these delegates.
 /// </summary>
 internal static class ScanLog

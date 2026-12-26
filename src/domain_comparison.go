@@ -9,6 +9,9 @@ import (
 // CalculateComparisonRows filters candidates by team group and exact position,
 // sorts them by the selected metric, and applies each table's result limit.
 func (a *App) CalculateComparisonRows(request object) (object, error) {
+	if err := a.waitDomainSnapshot(); err != nil {
+		return nil, err
+	}
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	if a.domainSnapshot == nil {

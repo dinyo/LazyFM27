@@ -1,5 +1,6 @@
 import { computed, reactive, ref } from 'vue';
 import { refreshPresetViews } from '../stores/state';
+import { cancelSnapshotCacheWrite } from './snapshotCache';
 import matchLab from '../presets/match_lab';
 import * as models from './models';
 
@@ -65,6 +66,7 @@ function retiredBuiltIn(raw: string): boolean {
   const expected = new Map([
     [5979, 836320195], [9936, 411251214], [9962, -1224747942], [9950, 539382845],
     [3758, -1189493656], [3755, 1626401687], [6241, -679023235], [9945, -1387827066],
+    [3746, 684180126], [3743, 363185143], [6229, -1955153827], [3637, 970318433],
   ]).get(raw.length);
   if (expected === undefined) return false;
   let hash = 0;
@@ -102,6 +104,7 @@ export async function applyPreset(data: PresetData, source = 'custom', mode = pr
   if (presetBusy.value) return;
   presetBusy.value = true;
   presetError.value = '';
+  cancelSnapshotCacheWrite();
   try {
     const next = asPreset(data);
     const runtime = { ...next, projection_mode: mode };

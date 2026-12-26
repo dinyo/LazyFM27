@@ -1,14 +1,14 @@
 using System.Diagnostics;
 using System.IO.Pipes;
 using System.Text;
-using FM27MetaScout.ReaderApp;
+using LazyFM27.ReaderApp;
 
 namespace LazyFM27;
 
 internal static class GameShortlist
 {
     private const int MaxPlayers = 500_000;
-    // FM27 MetaScout's session vector, with the RTTI location for FM 27.2.1.
+    // LazyFM27's session vector, with the RTTI location for FM 27.2.1.
     private const ulong SessionRva = 0x5093F78;
     private static readonly MemoryLayout Layout = MemoryLayout.Current;
 

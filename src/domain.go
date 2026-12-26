@@ -105,8 +105,10 @@ func (a *App) SetDomainPreset(data object) (object, error) {
 	if _, err := loadDomainConstants(); err != nil {
 		return nil, err
 	}
+	a.waitDomainRestore()
 	a.mu.Lock()
 	a.domainPreset = preset
+	a.domainKey = ""
 	updates := object{}
 	if a.domainSnapshot != nil {
 		meta := asObject(a.domainSnapshot["meta"])
@@ -154,6 +156,17 @@ func (a *App) loadSnapshot(data object) ([]byte, error) {
 		a.domainPreset = requestedPreset
 	}
 	a.mu.Unlock()
+
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	cacheKey, cacheable := snapshotCacheKey(info, data, requestedPreset != nil, preset != nil)
+	if cacheable {
+		if encoded, ok := a.cachedSnapshotBytes(cacheKey, revision); ok {
+			return encoded, nil
+		}
+	}
 
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -206,13 +219,25 @@ func (a *App) loadSnapshot(data object) ([]byte, error) {
 		playersByID[idKey(player["id"])] = player
 	}
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	if revision != a.dumpRevision {
+		a.mu.Unlock()
 		return nil, errors.New("the dump changed while loading; reload the dump")
 	}
 	a.domainSnapshot = dump
 	a.domainPlayers = playersByID
 	a.domainHistory = nil
+	if cacheable {
+		a.domainKey = cacheKey
+		// The cache is optional acceleration; a write failure must not prevent
+		// the freshly calculated snapshot from being used. Write while holding
+		// the lock so ClearData/a new scan cannot delete the cache underneath.
+		_ = a.writeSnapshotCache(cacheKey, encoded)
+	} else {
+		a.domainKey = ""
+	}
+	a.domainRestore = nil
+	a.domainRestoreKey = ""
+	a.mu.Unlock()
 	return encoded, nil
 }
 
@@ -241,6 +266,9 @@ func enrichDomainRows(rows []object, enrich func(object)) {
 }
 
 func (a *App) PlayerDomainDetails(ids []any) (object, error) {
+	if err := a.waitDomainSnapshot(); err != nil {
+		return nil, err
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.domainSnapshot == nil {
@@ -276,6 +304,9 @@ func (a *App) PlayerDomainDetails(ids []any) (object, error) {
 }
 
 func (a *App) SetDomainHistory(data object) (object, error) {
+	if err := a.waitDomainSnapshot(); err != nil {
+		return nil, err
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.domainSnapshot == nil {

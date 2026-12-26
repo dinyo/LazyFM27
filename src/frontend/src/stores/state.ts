@@ -414,7 +414,7 @@ const SORT_COLLATOR = new Intl.Collator('en');
 export function proficiencyThreshold(value: unknown): number {
   const text = String(value ?? '').trim();
   if (!text) return 15;
-  // superscout24 uses parseInt for this field: 15.9 means 15, not 16.
+  // Truncate via parseInt: 15.9 means 15, not 16.
   const parsed = Number.parseInt(text, 10);
   return Number.isFinite(parsed) ? Math.max(1, Math.min(20, parsed)) : 15;
 }

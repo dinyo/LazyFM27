@@ -2,7 +2,7 @@ using System.Diagnostics;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Text;
-using FM27MetaScout.ReaderApp;
+using LazyFM27.ReaderApp;
 
 namespace LazyFM27;
 

@@ -1,4 +1,4 @@
-namespace FM27MetaScout.ReaderApp;
+namespace LazyFM27.ReaderApp;
 
 /// <summary>
 /// A person-pointer vector found through a code signature in game_plugin.dll.

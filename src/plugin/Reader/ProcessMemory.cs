@@ -1,4 +1,4 @@
-namespace FM27MetaScout.ReaderApp;
+namespace LazyFM27.ReaderApp;
 
 /// <summary>What a discovered object represents in FM's database.</summary>
 internal enum ObjectKind : byte { None, Player, Staff, HumanManager, Club }

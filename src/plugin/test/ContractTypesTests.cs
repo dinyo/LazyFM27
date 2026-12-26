@@ -1,5 +1,5 @@
 using System;
-using FM27MetaScout.ReaderApp;
+using LazyFM27.ReaderApp;
 
 internal static class ContractTypesTests
 {

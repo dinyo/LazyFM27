@@ -1,8 +1,8 @@
 {
-  "_name": "FM27 MetaScout New Method (position-normalized empirical impact)",
+  "_name": "LazyFM27 New Method (position-normalized empirical impact)",
   "_source": "FM27-era community attribute research: normalized 8-to-20 point tests and positive per-attribute deltas for outfield players, plus keeper-only tests for goalkeepers, blended and scaled per position group.",
   "_note": "Every position group scores to 100 at perfect tested attributes. Outfield combines two all-position studies; negative FM-Arena deltas are clipped to zero. GK uses keeper-only evidence and a capped Acceleration/Pace bonus at 16/16. Morale, condition, and team cohesion are not scored.",
-  "name": "FM27 MetaScout New Method",
+  "name": "LazyFM27 New Method",
   "baseline": 8,
   "proficiency_baseline": 20,
   "group_scale": {

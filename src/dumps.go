@@ -131,6 +131,9 @@ func (a *App) DeleteDump(name, stamp string) error {
 	}
 	if name == "dump.json" {
 		a.invalidateDump()
+		if err := removeSnapshotCache(a.dataDir); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -176,4 +179,5 @@ func (a *App) UseDump(name, stamp string) error {
 func (a *App) invalidateDump() {
 	a.dumpRevision++
 	a.domainSnapshot, a.domainPlayers, a.domainHistory, a.scanStatus = nil, nil, nil, nil
+	a.domainKey, a.domainRestore, a.domainRestoreKey = "", nil, ""
 }

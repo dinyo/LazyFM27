@@ -58,6 +58,9 @@ type indexedDomainPlayer struct {
 // ApplyDomainFilters runs the active list query in Go and returns the matching
 // player IDs in display order. The browser only maps those IDs to rendered rows.
 func (a *App) ApplyDomainFilters(request object) ([]any, error) {
+	if err := a.waitDomainSnapshot(); err != nil {
+		return nil, err
+	}
 	a.mu.RLock()
 	locked := true
 	defer func() {

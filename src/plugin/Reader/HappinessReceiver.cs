@@ -1,5 +1,5 @@
 using System.Runtime.InteropServices;
-using FM27MetaScout.ReaderApp;
+using LazyFM27.ReaderApp;
 
 namespace LazyFM27;
 

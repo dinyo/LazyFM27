@@ -11,7 +11,7 @@ import (
 )
 
 func (a *App) holidayPreference() string {
-	return filepath.Join(filepath.Dir(a.dataDir), "FM27HolidayCredit", "last-game-folder.txt")
+	return filepath.Join(a.dataDir, "last-game-folder.txt")
 }
 
 func holidayConfig(folder string) (string, error) {
@@ -108,7 +108,7 @@ func (a *App) Dashboard() (object, error) {
 	state["folder"], state["credit"], state["configFound"] = nil, false, false
 	state["pressConferenceCredit"] = false
 	state["dllStatus"] = "DLL · Select game"
-	raw, err := os.ReadFile(a.holidayPreference())
+	raw, err := os.ReadFile(a.holidayPreference()) // last selected game folder, inside the app data dir
 	if errors.Is(err, os.ErrNotExist) {
 		return state, nil
 	}

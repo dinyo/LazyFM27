@@ -273,7 +273,7 @@ test('proficiency-only data does not infer an unrecorded position from legacy po
   assert.deepEqual(apply(players, { pos: ['DC'], posMinProf: 15 }), []);
 });
 
-test('minimum proficiency follows superscout24 parseInt semantics', () => {
+test('minimum proficiency truncates like parseInt', () => {
   const players = [
     player(1, { posArr: ['DC'], posProficiency: { DC: 15 } }),
     player(2, { posArr: ['DC'], posProficiency: { DC: 16 } }),

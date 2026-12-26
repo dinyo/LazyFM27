@@ -25,22 +25,25 @@ type readerStatus struct {
 }
 
 type App struct {
-	ctx            context.Context
-	dataDir        string
-	mu             sync.RWMutex
-	historyMu      sync.Mutex
-	historyCache   map[string]cachedHistory
-	scan           sync.Mutex
-	dumpRevision   uint64
-	gameFile       os.FileInfo
-	gameOK         bool
-	scanActive     bool
-	scanConnected  bool
-	scanStatus     *readerStatus
-	domainSnapshot object
-	domainPreset   *metaPreset
-	domainPlayers  map[string]object
-	domainHistory  object
+	ctx              context.Context
+	dataDir          string
+	mu               sync.RWMutex
+	historyMu        sync.Mutex
+	historyCache     map[string]cachedHistory
+	scan             sync.Mutex
+	dumpRevision     uint64
+	gameFile         os.FileInfo
+	gameOK           bool
+	scanActive       bool
+	scanConnected    bool
+	scanStatus       *readerStatus
+	domainSnapshot   object
+	domainPreset     *metaPreset
+	domainPlayers    map[string]object
+	domainHistory    object
+	domainKey        string
+	domainRestore    chan struct{}
+	domainRestoreKey string
 }
 
 func (a *App) startup(ctx context.Context) { a.ctx = ctx }
@@ -187,6 +190,7 @@ func (a *App) publishScan(path string) error {
 	if err := writeLocal(filepath.Join(a.dataDir, "dump.json"), data); err != nil {
 		return err
 	}
+	_ = removeSnapshotCache(a.dataDir)
 	a.dumpRevision++
 	return nil
 }
@@ -250,7 +254,7 @@ func (a *App) ClearData() (object, error) {
 			return nil, err
 		}
 	}
-	for _, name := range []string{"dump.json", "shortlist.json", "status.json", "diagnostics.txt", "scan-config.json", "lazyfm-native.json"} {
+	for _, name := range []string{"dump.json", "shortlist.json", "status.json", "diagnostics.txt", "scan-config.json", "lazyfm-native.json", snapshotCacheFile, snapshotCacheManifestFile} {
 		if err := removeLocal(filepath.Join(a.dataDir, name)); err != nil {
 			return nil, err
 		}

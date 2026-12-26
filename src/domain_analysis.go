@@ -9,6 +9,9 @@ import (
 // CalculateSquadAnalysis returns exact-position membership and aggregate
 // metrics; the frontend only resolves IDs and formats the resulting values.
 func (a *App) CalculateSquadAnalysis(request object) (object, error) {
+	if err := a.waitDomainSnapshot(); err != nil {
+		return nil, err
+	}
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	if a.domainSnapshot == nil {

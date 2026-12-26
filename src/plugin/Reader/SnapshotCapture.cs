@@ -1,13 +1,13 @@
 using System.Diagnostics;
 using FM.UI;
 
-namespace FM27MetaScout.ReaderApp;
+namespace LazyFM27.ReaderApp;
 
 internal static class SnapshotCapture
 {
 
     private static readonly string OutDir =
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FM27MetaScout", "scout");
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LazyFM27", "scout");
 
     // Diagnostic data (histogram of all class offsets seen during the scan).
     internal static Dictionary<int, long> AllOffHist = new();
@@ -187,7 +187,7 @@ internal static class SnapshotCapture
     public static DumpOutcome TryDump(TargetProcess game)
     {
         Mutex gate;
-        try { gate = new Mutex(false, @"Local\FM27MetaScout-ScanLock"); }
+        try { gate = new Mutex(false, @"Local\LazyFM27-ScanLock"); }
         catch (UnauthorizedAccessException) { return DumpOutcome.Busy; }   // created by an elevated dump that is running
         catch (PlatformNotSupportedException)
         {
@@ -225,7 +225,7 @@ internal static class SnapshotCapture
     private static DumpResult DumpCore(TargetProcess game, bool useSnapshot)
     {
         var sw = Stopwatch.StartNew();
-        ScanLog.Info("FM27 MetaScout: scanning memory…");
+        ScanLog.Info("LazyFM27: scanning memory…");
         Directory.CreateDirectory(OutDir);
         ScanDb = 2; // Include both databases.
         CurrentPhase = "Preparing game memory";
@@ -295,7 +295,7 @@ internal static class SnapshotCapture
         if (mem.GaBase == 0)
         {
             ScanLog.Error("GameAssembly.dll not found — cannot dump.");
-            WriteError("FM27 MetaScout could not find the Football Manager game assembly. Open your save and run the scan again.");
+            WriteError("LazyFM27 could not find the Football Manager game assembly. Open your save and run the scan again.");
             return DumpResult.Failed;
         }
         ScanLog.Info($"Scan regions: {mem.ScanRegions.Count}, GameAssembly {mem.GaBase:X}-{mem.GaEnd:X}, " +
@@ -308,7 +308,7 @@ internal static class SnapshotCapture
             // good dump.json with an empty one (issue #7). Now: stop and leave the
             // existing dump untouched.
             ScanLog.Error("game_plugin.dll not loaded — dump stopped, existing dump.json kept.");
-            WriteError("Football Manager has not loaded its database yet. Open a saved game, then scan again from FM27 MetaScout.");
+            WriteError("Football Manager has not loaded its database yet. Open a saved game, then scan again from LazyFM27.");
             return DumpResult.Failed;
         }
 
@@ -943,7 +943,7 @@ internal static class SnapshotCapture
         PersonSignatureRva = heapSweep ? null : checked((int)(signatureTable.Match - mem.GpBase));
         Phase("Writing JSON");
         ScanLog.Info($"Done in {sw.ElapsedMilliseconds} ms. Files in {OutDir}. " +
-                           "Open the FM27 MetaScout web app and click Refresh.");
+                           "Open the LazyFM27 web app and click Refresh.");
         CurrentPhase = "Complete";
         WriteStatus("done", players.Count, staff.Count, null, 1);   // read by the web app banner
         return DumpResult.Done;
@@ -1757,7 +1757,7 @@ internal static class SnapshotCapture
         }
         j.Prop("gameYear", gy);
         j.Prop("pluginVersion", ScanLog.Version);
-        j.Prop("host", ScanLog.Kind);   // always "reader": the FM27 MetaScout standalone reader
+        j.Prop("host", ScanLog.Kind);   // always "reader": the LazyFM27 standalone reader
         j.Prop("game", F.Game);
         j.Prop("gameVersion", GameVersion);
         j.Prop("supportedVersion", F.SupportedVersion);
@@ -1775,7 +1775,7 @@ internal static class SnapshotCapture
             j.EndArr();
         }
         j.Prop("currency", "GBP");
-        j.Prop("source", $"FM27 MetaScout {ScanLog.Kind} v{ScanLog.Version}");
+        j.Prop("source", $"LazyFM27 {ScanLog.Kind} v{ScanLog.Version}");
         j.EndObj();
 
         // Progress 0.90->1.0 while writing (last ~10% of the run time).
@@ -1824,7 +1824,7 @@ internal static class SnapshotCapture
                 try { File.Delete(src); } catch { }
                 throw new IOException(
                     $"Could not replace {Path.GetFileName(dst)} in {Path.GetDirectoryName(dst)}: {e.Message} " +
-                    "Another program is still holding this file open (for example an antivirus check or another FM27 MetaScout window). " +
+                    "Another program is still holding this file open (for example an antivirus check or another LazyFM27 window). " +
                     "Close that program or exclude this folder, then try again.", e);
             }
         }
@@ -1974,7 +1974,7 @@ internal static class SnapshotCapture
         {
             string path = Path.Combine(OutDir, "diagnostics.txt");
             using var w = new StreamWriter(path, false);
-            w.WriteLine($"FM27 MetaScout diagnostics — {DateTime.Now}");
+            w.WriteLine($"LazyFM27 diagnostics — {DateTime.Now}");
             var (dAvailPhys, dAvailCommit, dLoad) = ProcessMemory.MemoryStatus();
             w.WriteLine($"Reader: {ScanLog.Kind} v{ScanLog.Version}  ·  game: {F.Game} (game_plugin {GameVersion ?? "?"}, pinned for {F.SupportedVersion}.x)");
             w.WriteLine($"Scan regions: {m.ScanRegions.Count}  ·  read source: {ScanMode}");

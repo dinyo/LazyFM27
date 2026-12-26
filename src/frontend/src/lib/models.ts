@@ -1,5 +1,4 @@
-// Player and staff models. Logic and constants are ported from the FM27 feature
-// scripts; only the presentation/DOM parts were left behind.
+// Player and staff models.
 import { proficiencyThreshold, rowsById, state } from '../stores/state';
 import matchLab from '../presets/match_lab';
 import { projectGrowth } from './growth';
@@ -642,8 +641,8 @@ export const POS_TO_META_GROUP: Record<string, string> = {
   AMC: 'AM',
   ST: 'ST',
 };
-// Keep this list in the same pitch order as superscout24. Only positions with
-// a meta group are valid for the "show meta for position" selector.
+// Keep this list in pitch order. Only positions with a meta group are
+// valid for the "show meta for position" selector.
 export const META_POSITIONS = POS_ORDER.filter((pos) => POS_TO_META_GROUP[pos]);
 export function normalizeMetaPosition(value: unknown): string | null {
   const pos = String(value ?? '').trim();

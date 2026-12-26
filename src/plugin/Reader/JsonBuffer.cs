@@ -1,7 +1,7 @@
 using System.Globalization;
 using System.Text;
 
-namespace FM27MetaScout.ReaderApp;
+namespace LazyFM27.ReaderApp;
 
 /// <summary>Minimal, fast JSON writer with no dependencies.</summary>
 public sealed class JsonBuffer : System.IDisposable

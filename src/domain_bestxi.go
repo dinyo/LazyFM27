@@ -37,6 +37,9 @@ type domainLineupResult struct {
 // CalculateBestXI performs lineup assignment, position scoring indexes and
 // remaining-player grouping entirely in Go. Request IDs preserve UI team order.
 func (a *App) CalculateBestXI(request object) (object, error) {
+	if err := a.waitDomainSnapshot(); err != nil {
+		return nil, err
+	}
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	if a.domainSnapshot == nil {

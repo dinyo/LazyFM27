@@ -6,7 +6,7 @@ global using System.Threading;
 global using System.Threading.Tasks;
 using System.Diagnostics;
 using System.IO.Pipes;
-using FM27MetaScout.ReaderApp;
+using LazyFM27.ReaderApp;
 
 namespace LazyFM27;
 

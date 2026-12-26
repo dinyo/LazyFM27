@@ -1,5 +1,6 @@
 // Keep the existing scouting views independent of the desktop transport.
 import { beginOperation } from './lib/activity';
+import { readStoredSnapshot, storeSnapshotInBackground } from './lib/snapshotCache';
 const invoke = (window as unknown as {
   __TAURI__?: { core: { invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> } };
 }).__TAURI__?.core.invoke;
@@ -29,6 +30,36 @@ if (invoke || wails) {
     set.add(callback);
     return () => { set.delete(callback); };
   }
+  function loadSnapshotInWorker(preset: unknown): Promise<any> {
+    return new Promise((resolve, reject) => {
+      const worker = new Worker(new URL('./workers/snapshot.worker.ts', import.meta.url), { type: 'module' });
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        worker.terminate();
+      };
+      worker.onmessage = (event: MessageEvent) => {
+        const msg = event.data;
+        if (msg?.type === 'done') {
+          finish();
+          resolve(msg.data);
+        } else if (msg?.type === 'error') {
+          finish();
+          reject(new Error(String(msg.message || 'Snapshot parsing failed.')));
+        }
+      };
+      worker.onerror = (event: ErrorEvent) => {
+        finish();
+        reject(new Error(event.message || 'The snapshot parser worker stopped unexpectedly.'));
+      };
+      worker.onmessageerror = () => {
+        finish();
+        reject(new Error('The snapshot parser could not receive the snapshot.'));
+      };
+      worker.postMessage({ type: 'load', preset: preset || {} });
+    });
+  }
 
   window.api = {
     host: wails ? 'wails' : 'tauri',
@@ -45,13 +76,20 @@ if (invoke || wails) {
     status: () => call('Status', [], 'status'),
     async loadSnapshot(preset) {
       if (!wails) return call('LoadSnapshot', [], 'load_snapshot', { preset });
-      const response = await fetch('/snapshot', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(preset || {}),
-      });
-      if (!response.ok) throw new Error(await response.text());
-      return response.json();
+      let key = '';
+      try {
+        const prepared = await wails.PrepareSnapshot?.(preset);
+        key = typeof prepared?.key === 'string' ? prepared.key : '';
+        if (prepared?.hit && key) {
+          const cached = await readStoredSnapshot(key);
+          if (cached) return cached;
+        }
+      } catch {
+        // A prepare failure falls through to the normal prepared snapshot path.
+      }
+      const data = await loadSnapshotInWorker(preset);
+      if (key) storeSnapshotInBackground(key, data);
+      return data;
     },
     setDomainPreset: preset => {
       const update = call<Record<string, any>>('SetDomainPreset', [preset], 'set_domain_preset', { preset });

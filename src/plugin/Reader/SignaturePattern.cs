@@ -1,6 +1,6 @@
 using System.Globalization;
 
-namespace FM27MetaScout.ReaderApp;
+namespace LazyFM27.ReaderApp;
 
 /// <summary>
 /// Pure, side-effect-free byte-pattern helpers used by the reader's signature scan.

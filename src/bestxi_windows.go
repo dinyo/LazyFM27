@@ -71,6 +71,7 @@ func (a *App) PickBestXI(players []XIPick) error {
 	if club == 0 {
 		return errors.New("FM could not identify one active club manager")
 	}
+	a.waitDomainRestore()
 	a.mu.RLock()
 	matches := matchesManagedClub(a.domainSnapshot, uint32(r.ptr(club+12)))
 	a.mu.RUnlock()

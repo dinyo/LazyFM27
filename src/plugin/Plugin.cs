@@ -40,7 +40,7 @@ public sealed class Plugin : BasePlugin
         try
         {
             harmony.PatchAll(typeof(Plugin));
-            FM27MetaScout.ReaderApp.SaveTracking.Install(harmony);
+            LazyFM27.ReaderApp.SaveTracking.Install(harmony);
             SelectionProbe.Install(Log);
             PlayingTimeHappiness.Install(Log);
             BestXI.Install(Log);

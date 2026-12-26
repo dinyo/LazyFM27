@@ -3,7 +3,7 @@ using FM.UI;
 using FM.GamePlugin;
 using HarmonyLib;
 using SI.Interop;
-using FM27MetaScout.ReaderApp;
+using LazyFM27.ReaderApp;
 using TypedValue = SI.Core.TypedValue;
 using System.IO.Pipes;
 using System.Text;

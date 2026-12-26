@@ -1,4 +1,4 @@
-namespace FM27MetaScout.ReaderApp;
+namespace LazyFM27.ReaderApp;
 
 internal static class ContractTypes
 {

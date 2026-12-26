@@ -5,7 +5,7 @@ using FM.UI;
 using HarmonyLib;
 using SI.Core;
 
-namespace FM27MetaScout.ReaderApp;
+namespace LazyFM27.ReaderApp;
 
 // Capture the active save filename when FM loads or saves a career.
 internal static class SaveTracking

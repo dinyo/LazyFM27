@@ -20,7 +20,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	app := &App{dataDir: filepath.Join(cache, "FM27MetaScout")}
+	app := &App{dataDir: filepath.Join(cache, "LazyFM27")}
 	err = wails.Run(&options.App{
 		Title: "LazyFM27", Width: 1440, Height: 900, MinWidth: 900, MinHeight: 620,
 		AssetServer: &assetserver.Options{Assets: assets, Handler: http.HandlerFunc(app.serveSnapshot)},

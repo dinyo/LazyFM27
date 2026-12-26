@@ -8,6 +8,9 @@ import (
 // A color band needs only its lowest qualifying score. Keep the full list
 // available for callers that don't request percentile boundaries.
 func (a *App) DomainRankValues(request object) ([]float64, error) {
+	if err := a.waitDomainSnapshot(); err != nil {
+		return nil, err
+	}
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	if a.domainSnapshot == nil {

@@ -2,7 +2,7 @@ using System.Diagnostics;
 using System.IO.Pipes;
 using System.Text;
 using FM.UI;
-using FM27MetaScout.ReaderApp;
+using LazyFM27.ReaderApp;
 using SI.Bindable;
 using SI.Core;
 using UnityEngine;

@@ -9,6 +9,9 @@ import (
 
 // FilterDomainClubs applies the Club view's text and numeric range filters.
 func (a *App) FilterDomainClubs(request object) ([]any, error) {
+	if err := a.waitDomainSnapshot(); err != nil {
+		return nil, err
+	}
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	if a.domainSnapshot == nil {
@@ -97,6 +100,9 @@ func (a *App) FilterDomainClubs(request object) ([]any, error) {
 
 // DomainClubFacets returns the club filter options derived from the loaded dump.
 func (a *App) DomainClubFacets() (object, error) {
+	if err := a.waitDomainSnapshot(); err != nil {
+		return nil, err
+	}
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	if a.domainSnapshot == nil {

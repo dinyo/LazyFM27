@@ -144,7 +144,7 @@ internal sealed class PersonTableFinder
             // full validation. The accepted table still uses the original 200-pointer check.
             if (count > QuickSample)
             {
-                List<ulong> quick = ReadPointers(start, QuickSample);
+                List<ulong> quick = ReadDistributedSample(start, count, QuickSample);
                 int quickScore = ScoreSample(quick, out _);
                 if (quickScore < MinQuickScore)
                 {
@@ -155,7 +155,7 @@ internal sealed class PersonTableFinder
             // Score on the sample only: a full vector read per hit (tens of thousands of
             // entries, up to 4 MB) wasted the budget on candidates that were rejected anyway.
             int sampleCount = System.Math.Min(count, Sample);
-            List<ulong> sample = ReadPointers(start, sampleCount);
+            List<ulong> sample = ReadDistributedSample(start, count, sampleCount);
             if (sample.Count < System.Math.Min(sampleCount, 50))
             {
                 Reject(m, "vector mostly unreadable");
@@ -170,13 +170,7 @@ internal sealed class PersonTableFinder
                 Reject(m, $"sample score below {MinScore}/{Sample}");
                 continue;
             }
-            if (classes.Count < MinDistinctClasses)
-            {
-                Reject(m, $"fewer than {MinDistinctClasses} distinct person classes in the sample");
-                continue;
-            }
-            accepted++;
-            // Accepted candidates are rare; only they pay for the full vector read.
+            // Only dense candidates pay for a full vector read.
             var slots = new List<int>();
             List<ulong> pointers = ReadPointers(start, count, slots);
             if (pointers.Count < System.Math.Min(count, 50))
@@ -185,6 +179,21 @@ internal sealed class PersonTableFinder
                 continue;
             }
             int count2 = pointers.Count;
+            // Some careers start with hundreds of staff. Keep the same score and
+            // class requirements, sampling across the vector if the prefix is uniform.
+            if (classes.Count < MinDistinctClasses && count2 > Sample)
+            {
+                sample.Clear();
+                for (int i = 0; i < Sample; i++)
+                    sample.Add(pointers[i * count2 / Sample]);
+                score = ScoreSample(sample, out classes);
+            }
+            if (score < MinScore || classes.Count < MinDistinctClasses)
+            {
+                Reject(m, "insufficient recognized persons or distinct classes across the vector");
+                continue;
+            }
+            accepted++;
             // The diagnostic list is sorted once at the end and cut to the top 12.
             top.Add((score, $"score={score}/{Sample} classes={classes.Count} match=0x{m:X} dbt=0x{dbt:X} " +
                             $"table=0x{start:X}+{count2:N0}"));
@@ -236,6 +245,19 @@ internal sealed class PersonTableFinder
     }
 
     private List<ulong> ReadPointers(ulong start, int count) => ReadPointers(start, count, null);
+
+    // Database vectors are ordered by object kind and may begin with empty slots.
+    // Sample the entire span before deciding whether a full vector read is worthwhile.
+    private List<ulong> ReadDistributedSample(ulong start, int count, int samples)
+    {
+        var result = new List<ulong>(samples);
+        for (int i = 0; i < samples; i++)
+        {
+            ulong person = _mem.Ptr(start + (ulong)((long)i * count / samples) * 8);
+            if (person != 0) result.Add(person);
+        }
+        return result;
+    }
 
     private List<ulong> ReadPointers(ulong start, int count, List<int> slots)
     {

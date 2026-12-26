@@ -24,13 +24,59 @@ const { state } = await import('../src/stores/state.ts');
 const m = await import('../src/lib/models.ts');
 const { default: matchLab } = await import('../src/presets/match_lab.ts');
 
-test('Match Lab defaults to baseline 8 and a natural-position maximum of 100', () => {
+test('best meta position ignores the selected view and handles missing scores', () => {
   freshState();
+  state.metaViewPos = 'ST';
+  const player = { _domain: { metaByPosition: { ST: 12.10, AMC: 19.22, MC: NaN } } };
+  assert.deepEqual(m.bestMetaPosition(player), { pos: 'AMC', score: 19.22 });
+  assert.equal(m.metaScore(player), 12.10);
+  assert.equal(m.bestMetaPosition({ _domain: {} }), null);
+  assert.equal(m.bestMetaPosition({}), null);
+  state.metaViewPos = '';
+});
+
+test('best meta position uses the highest effective score for local players', () => {
+  freshState();
+  const player = { posArr: ['ST', 'AMC'], attrs: attrs(12) };
+  const best = m.metaScoresByPosition(player, player.attrs)[0];
+  assert.deepEqual(m.bestMetaPosition(player), { pos: best.pos, score: best.effectiveMeta });
+});
+
+test('best meta position follows minimum proficiency and leaves no ineligible fallback', () => {
+  freshState();
+  const player = {
+    posProficiency: { DC: 1, AMC: 15, AMR: 20 },
+    _domain: { metaByPosition: { DC: 7, AMC: 4, AMR: 1 } },
+  };
+  for (const value of ['', 'invalid', '15', '15.9']) {
+    state.filters.posMinProf = value;
+    assert.deepEqual(m.bestMetaPosition(player), { pos: 'AMC', score: 4 });
+  }
+  state.filters.posMinProf = '20';
+  assert.deepEqual(m.bestMetaPosition(player), { pos: 'AMR', score: 1 });
+  state.filters.posMinProf = '1';
+  assert.deepEqual(m.bestMetaPosition(player), { pos: 'DC', score: 7 });
+  state.filters.posMinProf = '15';
+  assert.equal(m.bestMetaPosition({
+    posProficiency: { DC: 1 },
+    _domain: { metaByPosition: { DC: 7 } },
+  }), null);
+});
+
+test('Match Lab shares an outfield ceiling and scales GK independently', () => {
+  freshState();
+  const ceilings = {};
   for (const pos of m.META_POSITIONS) {
     const score = value => m.metaScore({ posArr: [pos], attrs: attrs(value), pressure: value });
     assert.equal(score(8), 0);
-    assert.ok(Math.abs(score(20) - 100) < 1e-6, pos);
+    ceilings[pos] = score(20);
+    assert.ok(ceilings[pos] > 0 && ceilings[pos] <= 100 + 1e-6, pos);
   }
+  assert.ok(Math.abs(ceilings.GK - 100) < 1e-6);
+  assert.ok(Math.abs(ceilings.ST - 100) < 1e-6);
+  assert.ok(ceilings.DM < ceilings.DC && ceilings.DC < ceilings.ST);
+  const gain = pos => m.metaScore({ posArr: [pos], attrs: attrs(8, { JumpingReach: 15 }) });
+  assert.ok(Math.abs(gain('DC') / gain('DM') - .32 / .06) < 1e-8);
 });
 
 test('Match Lab separates AMC and wing-backs and calibrates paired speed and proficiency', () => {
@@ -47,11 +93,25 @@ test('Match Lab separates AMC and wing-backs and calibrates paired speed and pro
   assert.ok(Math.abs(score('GK', 10) / score('GK', 15) - .69 / .18) < 1e-8);
 });
 
-test('Match Lab includes DC Vision and estimates wide midfield from Gegenpress DM and AM', () => {
-  const { DC, WM, DM, AM } = matchLab.position_weights;
+test('speed interaction rewards both attributes and personality penalties stop at six', () => {
+  freshState();
+  m.applyMetaPreset(matchLab);
+  const score = fields => m.metaScore({ ...striker(1, 8), ...fields });
+  for (const trait of ['professionalism', 'sportsmanship']) {
+    assert.ok(score({ [trait]: 1 }) < score({ [trait]: 6 }));
+    assert.equal(score({ [trait]: 6 }), score({ [trait]: 20 }));
+    assert.equal(score({ [trait]: 0 }), score({}));
+  }
+  const interaction = Pace => score({ attrs: attrs(8, { Pace, Acceleration: 12 }) })
+    - score({ attrs: attrs(8, { Pace }) }) - score({ attrs: attrs(8, { Acceleration: 12 }) });
+  assert.ok(interaction(20) > interaction(12));
+});
+
+test('Match Lab includes DC Vision and estimates wide midfield from WB and wide AM', () => {
+  const { DC, WM, WB, AM } = matchLab.position_weights;
   assert.equal(DC.Vision, .03 * 12);
   for (const key of ['Vision', 'Dribbling', 'Anticipation', 'Concentration']) {
-    assert.ok(Math.abs(WM[key] - (DM[key] + AM[key]) / 2) < 1e-10, key);
+    assert.ok(Math.abs(WM[key] - ((WB[key] ?? 0) + AM[key]) / 2) < 1e-10, key);
   }
 });
 
@@ -71,7 +131,7 @@ test('Match Lab uses study curves, ignores unknown Vision and keeps negative sco
     WorkRate: 9, Finishing: 2, Balance: 6, Dribbling: 4, Stamina: 4, Concentration: 2, Anticipation: 1 }) > 0);
 });
 
-test('Meta and Meta PA prioritize proficiency, then score, unless a position is selected', () => {
+test('Meta and PA Meta prioritize proficiency, then score, unless a position is selected', () => {
   freshState();
   const player = {
     ...striker(1, 8, { JumpingReach: 20 }),
@@ -92,7 +152,7 @@ test('Match Lab rewards position-specific strengths', () => {
     ...striker(1, value, extra), posArr: [pos], pressure: value,
   });
   for (const pos of ['GK', 'DC', 'DL', 'DM', 'MC', 'ML', 'AMC', 'ST']) {
-    assert.ok(Math.abs(score(pos, 20) - 100) < 1e-6, pos);
+    assert.ok(score(pos, 20) > score(pos, 15), pos);
     assert.equal(score(pos, 8), 0);
   }
   assert.ok(score('DC', 8, { JumpingReach: 18 }) > score('ML', 8, { JumpingReach: 18 }));
@@ -325,6 +385,33 @@ test('projectAttrs never exceeds 20 and never projects hidden attributes', () =>
   for (const hidden of ['Consistency', 'ImportantMatches', 'Versatility', 'InjuryProneness', 'Dirtiness']) {
     assert.equal(hidden in projected, false);
   }
+});
+
+test('new projection floors attributes before scoring and keeps fractional PA Meta', () => {
+  freshState();
+  m.applyMetaPreset(matchLab);
+  const p = { ...striker(1, 10), age: 17, ca: 100, pa: 160 };
+  const projected = m.projectAttrs(p);
+  assert.equal(projected.Leadership, 11);
+  assert.equal(projected.Pace, 13);
+  assert.ok(Object.values(projected).every(Number.isInteger));
+  const score = m.metaPaScore(p);
+  assert.equal(score, m.metaScore({ ...striker(2), attrs: projected }));
+  assert.ok(!Number.isInteger(score));
+});
+
+test('legacy projection uses the full CA gap and age-adjusted physical gains', t => {
+  freshState();
+  m.applyMetaPreset({ ...matchLab, projection_mode: 'legacy' });
+  t.after(() => m.applyMetaPreset(matchLab));
+  const p = { ...striker(1, 10), ca: 80, pa: 170 };
+  const young = m.projectAttrs({ ...p, age: 18 });
+  const older = m.projectAttrs({ ...p, age: 31 });
+  assert.equal(young.Pace, 14);
+  assert.equal(older.Pace, 10);
+  assert.equal(young.Finishing, older.Finishing);
+  assert.ok(young.Finishing > 10);
+  assert.equal(m.projectAttrs({ ...p, attrs: { Vision: 0 } }).Vision, undefined);
 });
 
 test('projectAttrs is monotonic in PA and deterministic', () => {

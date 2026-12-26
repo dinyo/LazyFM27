@@ -43,7 +43,7 @@ func TestStatusIncludesScanProgress(t *testing.T) {
 	}
 }
 
-func TestSnapshotArchives(t *testing.T) {
+func TestScanReplacesActiveSnapshot(t *testing.T) {
 	a := App{dataDir: t.TempDir()}
 	path := filepath.Join(a.dataDir, "candidate.json")
 	for _, club := range []string{"Old", "New"} {
@@ -56,30 +56,29 @@ func TestSnapshotArchives(t *testing.T) {
 		}
 	}
 	rows, err := a.ListDumps()
-	if err != nil || len(rows) != 2 || rows[0]["club"] != "New" || rows[1]["club"] != "Old" {
+	if err != nil || len(rows) != 1 || rows[0]["name"] != "dump.json" || rows[0]["club"] != "New" {
 		t.Fatal(rows, err)
 	}
 	if a.DeleteDump("../dump.json", rows[0]["stamp"].(string)) == nil || a.DeleteDump("dump.json", "stale") == nil {
 		t.Fatal("unsafe deletion allowed")
 	}
-	for i := 1; i >= 0; i-- {
-		if err := a.DeleteDump(rows[i]["name"].(string), rows[i]["stamp"].(string)); err != nil {
-			t.Fatal(err)
-		}
-		if a.Status()["hasDump"] != (i == 1) {
-			t.Fatal("wrong snapshot removed")
-		}
+	if err := a.DeleteDump(rows[0]["name"].(string), rows[0]["stamp"].(string)); err != nil || a.Status()["hasDump"] != false {
+		t.Fatal("active snapshot not removed", err)
 	}
 	if _, err := os.Stat(path); err != nil {
 		t.Fatal("unrelated file changed", err)
 	}
 }
 
-func TestUseDumpKeepsPreviousCareer(t *testing.T) {
+func TestUseDumpKeepsCurrentCareer(t *testing.T) {
 	a := App{dataDir: t.TempDir()}
 	path := filepath.Join(a.dataDir, "candidate.json")
+	var oldData []byte
 	for _, club := range []string{"First", "Second"} {
 		data := `{"meta":{"generated":"2026-12-24T10:00:00","manager":"Sam","myClub":"` + club + `","gameDate":"2027-02-01"},"players":[{}],"staff":[{}],"clubs":[{}],"complete":true}`
+		if club == "First" {
+			oldData = []byte(data)
+		}
 		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -87,18 +86,13 @@ func TestUseDumpKeepsPreviousCareer(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	rows, err := a.ListDumps()
-	if err != nil || len(rows) != 2 {
-		t.Fatal(rows, err)
+	oldPath := filepath.Join(a.dataDir, "dump-123-158.json")
+	if err := writeLocal(oldPath, oldData); err != nil {
+		t.Fatal(err)
 	}
-	var old object
-	for _, row := range rows {
-		if row["club"] == "First" {
-			old = row
-		}
-	}
-	if old == nil {
-		t.Fatal("previous career was not archived")
+	old, err := dumpInfo(oldPath)
+	if err != nil {
+		t.Fatal(old, err)
 	}
 	if err := a.UseDump(old["name"].(string), old["stamp"].(string)); err != nil {
 		t.Fatal(err)

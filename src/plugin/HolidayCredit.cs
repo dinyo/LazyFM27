@@ -14,13 +14,35 @@ internal static class HolidayCredit
     private static nint ReadIntPtr(nint address, int offset = 0) => Marshal.ReadIntPtr(address, offset);
     private const string Image = "56F41570FC37EF339E31FA95646B5247C1C3D7FE2AEA69F701A43D17783EB0E5";
     private const string Routine = "866AC0A6CA51EDE660B5E4701ACF4F2147E35BE9AE407DB76C6A7D675587DD2C";
+    private const string CompStatsRoutine = "1E518ABC424D64A06721808A85803A73D13DFBCFF50F110AC78E1C87E05C33FD";
+    private const string PostMatchRoutine = "70F175B49FB5EB02D6FF097B68D0E713F93B83DEDBB9C5D024E8DFDCD5DBEDE8";
+    private const string EventRoutine = "62FB12D4569AE6BA2ED06CC018F511D70DAE99B0CEA2A8DEC34556BFA7947956";
+    private const int RecorderOffset = 0x3720420;
+    private const int CompStatsOffset = 0x236e850;
+    private const int PostMatchOffset = 0x32b2e40;
+    private const int EventOffset = 0xcad3d0;
     private static nint image;
     private static ManualLogSource log;
     private static INativeDetour hook;
+    private static INativeDetour compStatsHook;
+    private static INativeDetour postMatchHook;
+    private static INativeDetour eventHook;
     [UnmanagedFunctionPointer(CallingConvention.Winapi)]
     private delegate void Record(nint match, int a, int b);
+    [UnmanagedFunctionPointer(CallingConvention.Winapi)]
+    private delegate void CompStats(nint stats, nint payload, nint match, int a, nint b, nint c, nint d, nint e, nint f);
+    [UnmanagedFunctionPointer(CallingConvention.Winapi)]
+    private delegate int PostMatch(nint context, nint match);
+    [UnmanagedFunctionPointer(CallingConvention.Winapi)]
+    private delegate void EventUpdate(nint a, nint match, nint payload);
     private static readonly Record Callback = Process;
+    private static readonly CompStats CompStatsCallback = ProcessCompStats;
+    private static readonly PostMatch PostMatchCallback = ProcessPostMatch;
+    private static readonly EventUpdate EventCallback = ProcessEvent;
     private static Record original;
+    private static CompStats compStatsOriginal;
+    private static PostMatch postMatchOriginal;
+    private static EventUpdate eventOriginal;
 
     internal static void Prepare(ManualLogSource logger)
     {
@@ -34,18 +56,29 @@ internal static class HolidayCredit
             if (module.ModuleMemorySize != 0x188ff000 || Convert.ToHexString(sha.ComputeHash(file)) != Image)
                 throw new InvalidOperationException("Unsupported game build.");
             image = module.BaseAddress;
-            var entry = image + 0x3720420;
-            var bytes = new byte[0xb2b];
-            Copy(entry, bytes, 0, bytes.Length);
-            if (Convert.ToHexString(sha.ComputeHash(bytes)) != Routine)
-                throw new InvalidOperationException("Unexpected match recorder.");
+            Verify(RecorderOffset, 0xb2b, Routine, "Unexpected match recorder.");
+            Verify(CompStatsOffset, 0x84a, CompStatsRoutine, "Unexpected competition stats routine.");
+            Verify(PostMatchOffset, 0x5a10, PostMatchRoutine, "Unexpected post-match routine.");
+            Verify(EventOffset, 0x159c, EventRoutine, "Unexpected event update routine.");
             log = logger;
-            hook = INativeDetour.CreateAndApply(entry, Callback, out original);
+            hook = INativeDetour.CreateAndApply(image + RecorderOffset, Callback, out original);
+            compStatsHook = INativeDetour.CreateAndApply(image + CompStatsOffset, CompStatsCallback, out compStatsOriginal);
+            postMatchHook = INativeDetour.CreateAndApply(image + PostMatchOffset, PostMatchCallback, out postMatchOriginal);
+            eventHook = INativeDetour.CreateAndApply(image + EventOffset, EventCallback, out eventOriginal);
             try { LineupProbe.Install(image, logger); }
             catch (Exception error) { logger.LogWarning($"Lineup probe unavailable: {error.Message}"); }
             return;
         }
         throw new InvalidOperationException("FM simulation module not loaded.");
+    }
+
+    private static void Verify(int offset, int length, string expected, string error)
+    {
+        var bytes = new byte[length];
+        Copy(image + offset, bytes, 0, bytes.Length);
+        using var sha = SHA256.Create();
+        if (Convert.ToHexString(sha.ComputeHash(bytes)) != expected)
+            throw new InvalidOperationException(error);
     }
 
     private static nint Lookup(nint table, int id)
@@ -94,20 +127,51 @@ internal static class HolidayCredit
         return home.input != 0 ? home : away;
     }
 
-    private static void Process(nint match, int a, int b)
+    private static bool Begin(nint match, out (nint input, int staff, int human) change)
     {
-        (nint input, int staff, int human) change = default;
+        change = default;
         try { change = Resolve(match); }
         catch (Exception error) { log.LogWarning(error.Message); }
-        if (change.input == 0 || !Plugin.Enabled() || ReadInt32(change.input) != change.staff)
-        {
-            original(match, a, b);
-            return;
-        }
+        if (change.input == 0 || !Plugin.Enabled() || ReadInt32(change.input) != change.staff) return false;
         // Only FM's record call sees the substitution. Never edit career counters.
         WriteInt32(change.input, change.human);
+        return true;
+    }
+
+    private static void End((nint input, int staff, int human) change) =>
+        WriteInt32(change.input, change.staff);
+
+    private static void Process(nint match, int a, int b)
+    {
+        if (!Begin(match, out var change)) { original(match, a, b); return; }
         try { original(match, a, b); }
-        finally { WriteInt32(change.input, change.staff); }
+        finally { End(change); }
         log.LogInfo($"Holiday credit: staff={change.staff}, manager={change.human}; original input restored.");
+    }
+
+    private static void ProcessCompStats(nint stats, nint payload, nint match, int a, nint b, nint c, nint d, nint e, nint f)
+    {
+        if (!Begin(match, out var change)) { compStatsOriginal(stats, payload, match, a, b, c, d, e, f); return; }
+        try { compStatsOriginal(stats, payload, match, a, b, c, d, e, f); }
+        finally { End(change); }
+        log.LogInfo($"Holiday credit (competition stats): staff={change.staff}, manager={change.human}; original input restored.");
+    }
+
+    private static int ProcessPostMatch(nint context, nint match)
+    {
+        if (!Begin(match, out var change)) return postMatchOriginal(context, match);
+        int result;
+        try { result = postMatchOriginal(context, match); }
+        finally { End(change); }
+        log.LogInfo($"Holiday credit (post-match): staff={change.staff}, manager={change.human}; original input restored.");
+        return result;
+    }
+
+    private static void ProcessEvent(nint a, nint match, nint payload)
+    {
+        if (!Begin(match, out var change)) { eventOriginal(a, match, payload); return; }
+        try { eventOriginal(a, match, payload); }
+        finally { End(change); }
+        log.LogInfo($"Holiday credit (event update): staff={change.staff}, manager={change.human}; original input restored.");
     }
 }

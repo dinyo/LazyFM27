@@ -5,7 +5,7 @@ import { autoPreview, displayAllMeta } from '../lib/playerPreview';
 
 <template>
   <div class="ml-auto flex shrink-0 items-center gap-2">
-    <label class="flex cursor-pointer items-center gap-1 text-xs text-slate-400 hover:text-slate-200" title="Show effective Meta and Meta PA for every position as columns">
+    <label class="flex cursor-pointer items-center gap-1 text-xs text-slate-400 hover:text-slate-200" title="Show effective Meta and PA Meta for every position as columns">
       <UiCheckbox v-model="displayAllMeta" aria-label="Display All Meta Stats" />
       Display All Meta Stats
     </label>

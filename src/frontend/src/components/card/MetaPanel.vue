@@ -112,7 +112,7 @@ const tableColumns: TanStackTableColumn<any>[] = [
     </div>
 
     <div v-if="!compact && paScore != null" class="mt-2 text-xs">
-      <span class="text-slate-400">PA-meta</span>
+      <span class="text-slate-400" title="Meta calculated from projected attributes using the formula selected in Settings">PA Meta</span>
        <span class="ml-2 tabular-nums" :class="metricValueColorClass('metapa', paScore)">{{ fmt(paScore) }}</span>
     </div>
 

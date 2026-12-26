@@ -2,8 +2,6 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 
-const source = await readFile(new URL('../src/lib/presets.ts', import.meta.url), 'utf8');
-const originalData = JSON.parse(await readFile(new URL('../src/presets/default_original.json', import.meta.url), 'utf8'));
 
 async function presetServer(t) {
   const { default: retired } = await import('./fixtures/meta_v2.ts');
@@ -13,11 +11,11 @@ async function presetServer(t) {
     optimizeDeps: { noDiscovery: true },
   });
   t.after(() => server.close());
-  let saved = JSON.stringify(retired);
+  const saved = new Map([['fm27ms_meta_preset', JSON.stringify(retired)]]);
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
   Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
-    getItem: key => key === 'fm27ms_meta_preset' ? saved : null,
-    setItem: (key, value) => { if (key === 'fm27ms_meta_preset') saved = value; },
+    getItem: key => saved.get(key) ?? null,
+    setItem: (key, value) => saved.set(key, value),
   } });
   t.after(() => {
     if (previous) Object.defineProperty(globalThis, 'localStorage', previous);
@@ -25,6 +23,24 @@ async function presetServer(t) {
   });
   return server;
 }
+
+test('projection defaults to new, persists separately and survives a preset reload', async t => {
+  const server = await presetServer(t);
+  const presets = await server.ssrLoadModule('/src/lib/presets.ts');
+  const modes = [];
+  globalThis.window = { api: { setDomainPreset: async p => { modes.push(p.projection_mode); } } };
+  t.after(() => { delete globalThis.window; });
+  presets.initPresets();
+  assert.equal(window.__lazyfmDomainPreset.projection_mode, 'new');
+  await presets.changeProjection('legacy');
+  assert.equal(localStorage.getItem('fm27ms_projection_mode'), 'legacy');
+  assert.equal(presets.projectionMode.value, 'legacy');
+  assert.equal(window.__lazyfmDomainPreset.projection_mode, 'legacy');
+  assert.equal(JSON.parse(localStorage.getItem('fm27ms_meta_preset')).projection_mode, undefined);
+  await presets.applyPreset(presets.activePreset.value, presets.activeKey.value);
+  await presets.changeProjection('new');
+  assert.deepEqual(modes, ['legacy', 'legacy', 'new']);
+});
 
 test('a saved v2 selection switches to Match Lab on startup', async t => {
   const server = await presetServer(t);
@@ -52,7 +68,7 @@ test('preset completion refreshes cached squad views, selected player and sorted
   const squad = computed(() => state.players.map(p => p._domain.meta));
   applyFilters();
   await Promise.resolve();
-  const next = presets.builtIns[1];
+  const next = { key: 'custom', data: { ...presets.builtIns[0].data, name: 'Custom' } };
   const change = presets.applyPreset(next.data, next.key);
   assert.deepEqual(squad.value, [40, 20]);
   assert.deepEqual(state.filtered.map(p => p.id), [1, 2]);
@@ -64,21 +80,23 @@ test('preset completion refreshes cached squad views, selected player and sorted
   assert.equal(presets.activeKey.value, next.key);
 });
 
-test('built-in presets use the requested display order and labels', () => {
-  const entries = [...source.matchAll(/key: '(default_[^']+)',\s+label: '([^']+)'/g)].map((match) => [
-    match[1],
-    match[2],
-  ]);
-  assert.deepEqual(entries, [
-    ['default_match_lab', 'FM27 Match Lab'],
-    ['default_new_method', 'Default Method (Legacy)'],
-    ['default_original', 'FMArena Weight'],
-    ['default_gk_mod', 'FMArena - GK Calibrated'],
-  ]);
-});
+for (const key of ['original', 'gk_mod', 'new_method']) {
+  test(`retired ${key} migrates to the only built-in preset`, async t => {
+    const server = await presetServer(t);
+    const old = JSON.parse(await readFile(new URL(`./fixtures/default_${key}.json`, import.meta.url), 'utf8'));
+    localStorage.setItem('fm27ms_meta_preset', JSON.stringify(old));
+    const presets = await server.ssrLoadModule('/src/lib/presets.ts');
+    assert.deepEqual(presets.builtIns.map(b => b.key), ['default_match_lab']);
+    assert.equal(presets.activeKey.value, 'default_match_lab');
+    assert.equal(presets.activePreset.value.group_scale.DM, presets.activePreset.value.group_scale.ST);
+  });
+}
 
-test('built-in JSON weights and legacy saved preset selection remain compatible', () => {
-  assert.match(source, /import original from '\.\.\/presets\/default_original\.json';/);
-  assert.match(source, /builtIns\.find\(\(b\) => b\.data\.name === initial\.name\)\?\.key/);
-  assert.ok(originalData.position_weights);
+test('edited Match Lab weights survive migration', async t => {
+  const server = await presetServer(t);
+  const { default: data } = await import('../src/presets/match_lab.ts');
+  localStorage.setItem('fm27ms_meta_preset', JSON.stringify({ ...data, baseline: 9 }));
+  const presets = await server.ssrLoadModule('/src/lib/presets.ts');
+  assert.equal(presets.activeKey.value, 'custom');
+  assert.equal(presets.activePreset.value.baseline, 9);
 });

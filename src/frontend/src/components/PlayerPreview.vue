@@ -137,7 +137,7 @@ async function copyName(): Promise<void> {
            <div class="flex min-h-5 items-baseline gap-1.5 whitespace-nowrap"><span class="text-slate-500">Position</span><strong class="truncate font-normal text-slate-200">{{ positionLabel(player) }}</strong></div>
            <div class="flex min-h-5 items-baseline gap-1.5 whitespace-nowrap"><span class="text-slate-500">FM value</span><strong class="truncate font-normal text-slate-200">{{ fmtMoney(player?.value) }}</strong></div>
             <div v-if="player?.worldRep" class="flex min-h-5 items-baseline gap-1.5 whitespace-nowrap"><span class="text-slate-500">Reputation</span><strong class="truncate font-normal text-slate-200">{{ player?.worldRep }}</strong></div>
-            <div v-if="!state.hideMeta" class="flex min-h-5 items-baseline gap-1.5 whitespace-nowrap"><span class="text-slate-500">Meta / Meta PA:</span><strong class="font-normal">{{ fmtMeta(metaScore(player)) }} / {{ state.hideCapa ? '–' : fmtMeta(metaPaScore(player)) }}</strong></div>
+            <div v-if="!state.hideMeta" class="flex min-h-5 items-baseline gap-1.5 whitespace-nowrap"><span class="text-slate-500">Meta / PA Meta:</span><strong class="font-normal">{{ fmtMeta(metaScore(player)) }} / {{ state.hideCapa ? '–' : fmtMeta(metaPaScore(player)) }}</strong></div>
           </div>
          <div class="min-w-0">
            <div class="flex min-h-5 items-baseline gap-1.5 whitespace-nowrap"><span class="text-slate-500">Foot</span><strong class="truncate font-normal text-slate-200">{{ footLabel(player) }}</strong></div>

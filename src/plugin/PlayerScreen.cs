@@ -75,14 +75,27 @@ public sealed class PlayerScreen : MonoBehaviour
     {
         var wanted = ids.Select((id, index) => (id, index)).ToDictionary(x => x.id, x => x.index);
         var indices = new int[ids.Length];
-        int signature = SnapshotCapture.PersonSignatureRva ??
-            throw new InvalidOperationException("Run Scan game in this FM session first.");
+        int? signature = SnapshotCapture.PersonSignatureRva;
         using var process = Process.GetCurrentProcess();
         using var game = TargetProcess.Open(process);
+        // Navigation may follow a scan that fell back to heap discovery and did not
+        // retain a code-signature RVA. Cache the module image on demand so profiles
+        // can still resolve the current player-table slot without forcing another scan.
         var memory = new ProcessMemory(game, cacheImages: false);
         var layout = MemoryLayout.Current;
-        var table = new PersonTableFinder(memory, layout, reportProgress: false).FindAt(signature)
-            ?? throw new InvalidOperationException("Player database changed. Run Scan game again.");
+        var finder = new PersonTableFinder(memory, layout, reportProgress: false);
+        PersonTable table = null;
+        if (signature.HasValue)
+        {
+            try { table = finder.FindAt(signature); }
+            catch (InvalidOperationException e) { ScanLog.Warn(e.Message); }
+        }
+        if (table == null)
+        {
+            memory.CacheNavigationImage();
+            table = finder.Find() ?? throw new InvalidOperationException("FM player table unavailable. Check that the career has finished loading.");
+            SnapshotCapture.PersonSignatureRva = checked((int)(table.Match - memory.GpBase));
+        }
         for (int i = 0; i < table.Pointers.Count; i++)
         {
             ulong person = table.Pointers[i];
@@ -93,11 +106,12 @@ public sealed class PlayerScreen : MonoBehaviour
             wanted.Remove(uid);
             if (wanted.Count == 0) return indices;
         }
-        throw new InvalidOperationException("This player is not in the loaded career. Run Scan game again.");
+        throw new InvalidOperationException("Player ID not found in FM. Check that the open career matches the snapshot.");
     }
 
     public void Update()
     {
+        PressConferenceCredit.Poll();
         PlayingTimeHappiness.Update();
         Training.Update();
         BestXI.Update();

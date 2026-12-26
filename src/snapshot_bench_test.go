@@ -6,6 +6,8 @@ import (
 	"reflect"
 	"testing"
 	"time"
+
+	fastjson "github.com/goccy/go-json"
 )
 
 func TestSnapshotEncoding(t *testing.T) {
@@ -32,7 +34,7 @@ func BenchmarkSnapshot(b *testing.B) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	p, err := os.ReadFile("frontend/src/presets/default_original.json")
+	p, err := os.ReadFile("frontend/test/fixtures/default_original.json")
 	var data object
 	if err != nil || json.Unmarshal(p, &data) != nil {
 		b.Fatal("cannot read preset")
@@ -45,7 +47,7 @@ func BenchmarkSnapshot(b *testing.B) {
 	for b.Loop() {
 		start := time.Now()
 		var dump object
-		if err := json.Unmarshal(raw, &dump); err != nil {
+		if err := fastjson.Unmarshal(raw, &dump); err != nil {
 			b.Fatal(err)
 		}
 		decoded := time.Now()

@@ -36,6 +36,7 @@ if (invoke || wails) {
       dashboard: () => call('Dashboard', [], 'dashboard'),
       browse: () => call('Browse', [], 'browse'),
       setCredit: enabled => call('SetCredit', [enabled], 'set_credit', { enabled }),
+      setPressConferenceCredit: enabled => call('SetPressConferenceCredit', [enabled], 'set_press_conference_credit', { enabled }),
       trainingFixtures: () => call('TrainingFixtures', [], 'training_fixtures'),
       applyTraining: plan => call('ApplyTraining', [plan], 'apply_training'),
       installPlugin: () => call('Install', [false], 'install', { loader: false }),
@@ -113,13 +114,13 @@ if (invoke || wails) {
     setScanConfig: db => call('SetScanConfig', [db], 'set_scan_config', { db }),
     exportFmf: (name, ids) => call('ExportFmf', [name, ids], 'export_fmf', { name, ids }),
     importFmf: () => call('ImportFmf', [], 'import_fmf'),
-    historyAdd: (manager, gameDate, players) => {
+    historyAdd: (saveName, manager, gameDate, players) => {
       // History only needs four fields; keep the full scouting dataset out of IPC.
       const points = players.map(({ id, ca, pa, value }) => ({ id, ca, pa, value }));
-      return call('HistoryAdd', [manager ?? '', gameDate ?? '', points], 'history_add', { manager, gameDate, players: points });
+      return call('HistoryAdd', [saveName ?? '', manager ?? '', gameDate ?? '', points], 'history_add', { saveName, manager, gameDate, players: points });
     },
-    historyDeltas: (manager, since) => call('HistoryDeltas', [manager, since ?? null], 'history_deltas', { manager, since }),
-    historySeries: (uid, manager) => call('HistorySeries', [uid, manager], 'history_series', { uid, manager }),
-    historyClear: (manager, gameDate) => call('HistoryClear', [manager, gameDate ?? ''], 'history_clear', { manager, gameDate }),
+    historyDeltas: (saveName, manager, since) => call('HistoryDeltas', [saveName, manager, since ?? null], 'history_deltas', { saveName, manager, since }),
+    historySeries: (uid, saveName, manager) => call('HistorySeries', [uid, saveName, manager], 'history_series', { uid, saveName, manager }),
+    historyClear: (saveName, manager, gameDate) => call('HistoryClear', [saveName, manager, gameDate ?? ''], 'history_clear', { saveName, manager, gameDate }),
   };
 }

@@ -12,15 +12,8 @@ export interface TanStackTableColumn<T = Record<string, unknown>> {
 
 <script setup lang="ts" generic="T extends Record<string, any>">
 import { computed, ref } from 'vue';
-import {
-  createSortedRowModel,
-  rowSortingFeature,
-  tableFeatures as createTableFeatures,
-  useTable,
-  type ColumnDef,
-  type SortingState,
-} from '@tanstack/vue-table';
 import UiIcon from './ui/UiIcon.vue';
+import { sortByRules, useMultiSort } from '../lib/multi-sort';
 
 const props = withDefaults(
   defineProps<{
@@ -60,41 +53,18 @@ function textOf(column: TanStackTableColumn<T>, row: T): string {
   return String(value);
 }
 
-function compareValues(a: unknown, b: unknown): number {
-  if (a == null || a === '') return b == null || b === '' ? 0 : 1;
-  if (b == null || b === '') return -1;
-  if (typeof a === 'number' && typeof b === 'number') return a - b;
-  return String(a).localeCompare(String(b), undefined, { numeric: true });
+const multiSort = useMultiSort(() => ({ key: props.sortKey, dir: props.sortDir }));
+const columnsByKey = computed(() => new Map(props.columns.map(column => [column.key, column])));
+const tableRows = computed(() => sortByRules(props.rows, multiSort.rules.value, (row, key) => {
+  const column = columnsByKey.value.get(key);
+  return column ? valueOf(column, row) : null;
+}).map(original => ({ original })));
+function priority(key: string): number {
+  return multiSort.rules.value.findIndex(rule => rule.key === key) + 1;
 }
-
-const sorting = computed<SortingState>(() =>
-  props.sortKey ? [{ id: props.sortKey, desc: props.sortDir < 0 }] : [],
-);
-const tableFeatureConfig = createTableFeatures({ rowSortingFeature, sortedRowModel: createSortedRowModel() });
-
-const columnDefs = computed<ColumnDef<typeof tableFeatureConfig, T>[]>(() =>
-  props.columns.map((column) => ({
-    id: column.key,
-    accessorFn: (row) => valueOf(column, row),
-    sortFn: (rowA, rowB, id) => compareValues(rowA.getValue(id), rowB.getValue(id)),
-    header: column.label,
-    enableSorting: true,
-  })),
-);
-
-const table = useTable<typeof tableFeatureConfig, T>({
-  features: tableFeatureConfig,
-  data: computed(() => props.rows),
-  columns: columnDefs,
-  state: computed(() => ({ sorting: sorting.value })),
-  onSortingChange: (updater) => {
-    const next = typeof updater === 'function' ? updater(sorting.value) : updater;
-    const active = next[0];
-    if (active) emit('sort', active.id);
-  },
-});
-
-const tableRows = computed(() => table.getRowModel().rows);
+function direction(key: string): number {
+  return multiSort.rules.value.find(rule => rule.key === key)?.dir ?? 1;
+}
 const tableWidth = computed(() => props.columns.reduce((total, column) => total + (column.width ?? 120), 0));
 const activeColumn = ref('');
 
@@ -102,9 +72,15 @@ function rowKey(row: T, index: number): string | number {
   return props.rowKey?.(row, index) ?? index;
 }
 
-function clickHeader(column: TanStackTableColumn<T>): void {
+function clickHeader(column: TanStackTableColumn<T>, event: MouseEvent | KeyboardEvent): void {
   activeColumn.value = column.key;
-  emit('sort', column.key);
+  let sample: unknown;
+  for (const row of props.rows) {
+    sample = valueOf(column, row);
+    if (sample != null) break;
+  }
+  multiSort.toggle(column.key, event.shiftKey, typeof sample === 'number');
+  if (!event.shiftKey) emit('sort', column.key);
 }
 </script>
 
@@ -119,15 +95,17 @@ function clickHeader(column: TanStackTableColumn<T>): void {
         :class="[column.align === 'right' ? 'justify-end text-right' : '', activeColumn === column.key ? 'text-emerald-300' : '']"
         :style="{ width: `${column.width ?? 120}px` }"
         tabindex="0"
-        @click="clickHeader(column)"
-        @keydown.enter="clickHeader(column)"
+        @click="clickHeader(column, $event)"
+        @keydown.enter="clickHeader(column, $event)"
+        @keydown.space.prevent="clickHeader(column, $event)"
       >
         <span>{{ column.label }}</span>
         <UiIcon
-          v-if="sortKey === column.key"
-          :name="sortDir < 0 ? 'chevron-down' : 'chevron-up'"
+          v-if="priority(column.key)"
+          :name="direction(column.key) < 0 ? 'chevron-down' : 'chevron-up'"
           size="0.8em"
         />
+        <sup v-if="multiSort.rules.value.length > 1 && priority(column.key)" class="text-[9px] text-emerald-300">{{ priority(column.key) }}</sup>
       </div>
     </div>
 

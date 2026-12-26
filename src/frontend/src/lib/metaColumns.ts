@@ -13,7 +13,7 @@ function positionColumns(projected: boolean): Column[] {
     key: `${projected ? 'meta_pa' : 'meta'}_${pos}`,
     label: projected ? `PA ${pos}` : pos,
     width: projected ? 87 : 72, align: 'right', forceVisible: true,
-    title: () => `${projected ? 'Meta PA' : 'Meta'} ${pos}`,
+    title: () => `${projected ? 'PA Meta' : 'Meta'} ${pos}`,
     sortValue: row => score(row, pos),
     format: (_, row) => fmtMeta(score(row, pos)),
   }));

@@ -22,6 +22,8 @@ public sealed class Plugin : BasePlugin
         current.Log.LogInfo($"Training request team={team} date={date:yyyy-MM-dd} slot={slot} session={old}->{next}");
     internal static void ReportNavigation(uint id, int index) =>
         current.Log.LogInfo($"Player profile requested: UID={id}, person index={index}");
+    internal static void ReportSaveTracking(string message) =>
+        current?.Log.LogInfo($"Save tracking: {message}");
 
     public override void Load()
     {
@@ -38,6 +40,7 @@ public sealed class Plugin : BasePlugin
         try
         {
             harmony.PatchAll(typeof(Plugin));
+            FM27MetaScout.ReaderApp.SaveTracking.Install(harmony);
             SelectionProbe.Install(Log);
             PlayingTimeHappiness.Install(Log);
             BestXI.Install(Log);
@@ -47,6 +50,12 @@ public sealed class Plugin : BasePlugin
         {
             harmony.UnpatchSelf();
             Log.LogError(error);
+        }
+        try { PressConferenceCredit.Prepare(Log); }
+        catch (Exception error)
+        {
+            if (error.Message != "FM simulation module not loaded.")
+                Log.LogWarning($"Press conference credit inactive: {error.Message}");
         }
     }
 
@@ -88,6 +97,31 @@ public sealed class Plugin : BasePlugin
                 if (key == "[experimental]testholidaycredit") enabled = active;
                 if (active && (key == "[general]enabled" || key == "[experimental]blockhumanteamcontrolchanged"))
                     return false;
+            }
+            return enabled;
+        }
+        catch (IOException) { return false; }
+        catch (UnauthorizedAccessException) { return false; }
+    }
+
+    internal static bool PressConferenceEnabled()
+    {
+        try
+        {
+            var section = "";
+            var enabled = false;
+            using var file = new FileStream(Path.Combine(Paths.ConfigPath, "fm27holidaycredit.cfg"),
+                FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var reader = new StreamReader(file);
+            while (reader.ReadLine() is string raw)
+            {
+                var line = raw.Trim();
+                if (line.StartsWith("[") && line.EndsWith("]"))
+                    section = line.ToLowerInvariant();
+                var pair = line.Split('=', 2);
+                if (pair.Length != 2) continue;
+                if (section + pair[0].Trim().ToLowerInvariant() != "[experimental]creditpressconference") continue;
+                enabled = pair[1].Trim().Equals("true", StringComparison.OrdinalIgnoreCase);
             }
             return enabled;
         }

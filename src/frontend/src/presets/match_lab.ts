@@ -36,8 +36,10 @@ const scales: Record<string, number> = {};
 // Catenaccio: retain proxies for unpublished attributes.
 const amc = { ...am, Acceleration: .21, Pace: .24, JumpingReach: .13, Stamina: .09, Balance: .07, Dribbling: .10, Finishing: .6 * .12 };
 const wb = { ...fb, Acceleration: .14, Pace: .13, JumpingReach: .09, Stamina: .08, Anticipation: .03, Balance: .02, Dribbling: .09 };
-const profiles = { GK: gk, DC: dc, FB: fb, WB: wb, DM: dm, MC: average(dm, amc), WM: average(dm, am), AM: am, AMC: amc, ST: st };
+const profiles = { GK: gk, DC: dc, FB: fb, WB: wb, DM: dm, MC: average(dm, amc), WM: average(wb, am), AM: am, AMC: amc, ST: st };
 const synergies: NonNullable<PresetData['synergies']> = {};
+const speedBonuses: Record<string, number> = {};
+let outfieldMaximum = 0;
 // Approximate pooled curvature, preserving each group's mean slope over 8–17.
 function jumping(rate: number): WeightSegment[] {
   const value = (v: number) => rate * Math.max(0, v - 7) ** 2 / 11;
@@ -64,21 +66,35 @@ for (const [group, profile] of Object.entries(profiles)) {
     { from: baseline, to: 20, pts: 0 },
     { from: 1, to: baseline, pts: .15 * 38 / 11 },
   ];
+  // Study 27 tested squad extremes. Use small penalties only below 6.
+  row.Professionalism = [{ from: 6, to: 20, pts: 0 }, { from: 1, to: 6, pts: .12 }];
+  row.Sportsmanship = [{ from: 6, to: 20, pts: 0 }, { from: 1, to: 6, pts: .06 }];
   weights[group] = row;
   const gain = (w: number | WeightSegment[], v: number) => typeof w === 'number'
     ? w * (v - baseline) / (20 - baseline)
     : w.reduce((sum, s) => sum + s.pts * Math.max(0, Math.min(v, s.to) - Math.max(baseline, s.from)) / (s.to - s.from), 0);
   const maximum = Object.values(row).reduce<number>((sum, w) => sum + gain(w, 20), 0);
-  // Calibrate +5/+5 from baseline, using the weaker attribute for progress.
-  const bonus = keeper ? 0 : .07 * (gain(row.Pace, 13) + gain(row.Acceleration, 13)) * 12 / 5;
-  scales[group] = (maximum + bonus) / 100;
-  if (!keeper) synergies[group] = [{ attributes: ['Pace', 'Acceleration'], from: baseline, to: 20, points: bonus / scales[group] }];
+  // Blend the weaker attribute and product; retain +7% at 8 -> 13.
+  const progress = 5 / (20 - baseline);
+  const bonus = keeper ? 0 : .07 * (gain(row.Pace, 13) + gain(row.Acceleration, 13)) / ((progress + progress ** 2) / 2);
+  if (keeper) scales.GK = maximum / 100;
+  else {
+    speedBonuses[group] = bonus;
+    outfieldMaximum = Math.max(outfieldMaximum, maximum + bonus);
+  }
+}
+
+// The engines scale attributes and proficiency but add synergy in final units.
+for (const [group, bonus] of Object.entries(speedBonuses)) {
+  scales[group] = outfieldMaximum / 100;
+  synergies[group] = [{ attributes: ['Pace', 'Acceleration'], blendProduct: true, from: baseline, to: 20, points: bonus / scales[group] }];
 }
 
 export default {
   name: 'FM27 Match Lab',
   baseline,
   ignore_zero_attributes: true,
+  player_fields: { Professionalism: 'professionalism', Sportsmanship: 'sportsmanship' },
   proficiency_baseline: 20,
   // Studies 17 and 21. Extrapolate below 10, the lowest measured level.
   proficiency_test: {

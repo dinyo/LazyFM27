@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+
+	fastjson "github.com/goccy/go-json"
 )
 
 type object = map[string]any
@@ -182,13 +184,18 @@ func (a *App) publishScan(path string) error {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if err := a.archiveDump(); err != nil {
-		return err
-	}
 	if err := writeLocal(filepath.Join(a.dataDir, "dump.json"), data); err != nil {
 		return err
 	}
 	a.dumpRevision++
+	return nil
+}
+
+// Validate the array shape without copying the entire snapshot into RawMessages.
+type scanRecords bool
+
+func (r *scanRecords) UnmarshalJSON(data []byte) error {
+	*r = len(data) >= 4 && data[0] == '[' && data[1] == '{'
 	return nil
 }
 
@@ -198,11 +205,11 @@ func validateScan(data []byte) error {
 		Meta     struct {
 			Generated json.RawMessage `json:"generated"`
 		} `json:"meta"`
-		Players json.RawMessage `json:"players"`
-		Staff   json.RawMessage `json:"staff"`
-		Clubs   json.RawMessage `json:"clubs"`
+		Players scanRecords `json:"players"`
+		Staff   scanRecords `json:"staff"`
+		Clubs   scanRecords `json:"clubs"`
 	}
-	if err := json.Unmarshal(data, &dump); err != nil || len(dump.Players) == 0 || dump.Players[0] != '[' {
+	if err := fastjson.Unmarshal(data, &dump); err != nil {
 		return errors.New("the scouting scan did not produce a valid player array")
 	}
 	switch string(dump.Meta.Generated) {
@@ -212,10 +219,8 @@ func validateScan(data []byte) error {
 	if !dump.Complete {
 		return errors.New("the scouting scan is incomplete")
 	}
-	for _, rows := range []json.RawMessage{dump.Players, dump.Staff, dump.Clubs} {
-		if len(rows) < 4 || rows[0] != '[' || rows[1] != '{' {
-			return errors.New("scouting scan is missing records; previous data kept")
-		}
+	if !dump.Players || !dump.Staff || !dump.Clubs {
+		return errors.New("scouting scan is missing records; previous data kept")
 	}
 	return nil
 }

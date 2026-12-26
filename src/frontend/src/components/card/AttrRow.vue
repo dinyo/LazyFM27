@@ -22,6 +22,6 @@ const color = computed(() => abilityColorClass(props.value, props.inverse));
     <span v-if="contribution != null" class="w-9 shrink-0 text-right text-xs tabular-nums opacity-80" :class="contribution >= 0 ? 'text-emerald-400' : 'text-red-400'">
       {{ contribution >= 0 ? '+' : '' }}{{ contribution.toFixed(2) }}
     </span>
-    <span class="min-w-4 shrink-0 text-right font-bold tabular-nums" :class="color">{{ value ?? '–' }}</span>
+    <span class="min-w-4 shrink-0 text-right font-bold tabular-nums" :class="color">{{ value == null ? '–' : Number.isInteger(value) ? value : value.toFixed(1) }}</span>
   </div>
 </template>

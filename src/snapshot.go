@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"runtime"
 	"sync"
+
+	fastjson "github.com/goccy/go-json"
 )
 
 func (a *App) serveSnapshot(w http.ResponseWriter, r *http.Request) {
@@ -74,7 +76,7 @@ func encodeSnapshot(dump object) ([]byte, error) {
 				if len(p.rows) == 0 {
 					continue
 				}
-				data, encodeErr := json.Marshal(p.rows)
+				data, encodeErr := fastjson.MarshalWithOption(p.rows, fastjson.UnorderedMap())
 				if encodeErr != nil {
 					first.Do(func() { err = encodeErr })
 					return

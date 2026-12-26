@@ -17,6 +17,9 @@ import { allMetaColumns, metaPositionColumn } from '../lib/metaColumns';
 import EmptyState from '../components/EmptyState.vue';
 import { fmtMoney, fmtWage, fmtDate } from '../lib/format';
 import { fmtPlayingTime, playingTimeScore } from '../lib/playing-time';
+import { POS_ORDER, XI_FORMATIONS, isValidFormation, type Player } from '../lib/bestxi';
+import { myClubPlayers } from '../lib/my-player';
+import { squadLineupPositions } from '../lib/squad-lineups';
 import {
   natsLabel,
   positionLabel,
@@ -34,12 +37,55 @@ import {
 } from '../lib/models';
 
 const props = withDefaults(defineProps<{ mode?: 'players' | 'myplayer' }>(), { mode: 'players' });
+const highlightLineups = ref(true);
 
-const columns = computed<Column[]>(() => [
+const firstTeamLineups = computed(() => {
+  const primary = new Map<string, string>();
+  const backup = new Map<string, string>();
+  const ids = new Set<string>();
+  if (props.mode !== 'myplayer') return { primary, backup, ids };
+  const custom = state.xiCustomFormations[state.bestXiFormation];
+  const formation = isValidFormation(custom) ? custom
+    : XI_FORMATIONS[state.bestXiFormation] || XI_FORMATIONS['4-3-3 DM Wide'];
+  const threshold = Math.max(1, Math.min(20, Number(state.anProfThreshold) || 15));
+  const genders = state.genderPreference === 'both' ? [0, 1]
+    : [state.genderPreference === 'women' ? 1 : 0];
+  for (const gender of genders) {
+    const players = myClubPlayers(state.players || [], state.meta, ['first'], gender);
+    for (const player of players) ids.add(String(player.id));
+    const lineups = squadLineupPositions(players, formation, threshold);
+    for (const [id, pos] of lineups.primary) primary.set(id, pos);
+    for (const [id, pos] of lineups.backup) backup.set(id, pos);
+  }
+  return { primary, backup, ids };
+});
+
+function lineupRowColor(player: Player): string {
+  const id = String(player.id);
+  const { primary, backup, ids } = firstTeamLineups.value;
+  if (!ids.has(id)) return '';
+  if (primary.has(id)) return '#123d35';
+  if (backup.has(id)) return '#403b20';
+   return '';
+}
+
+const columns = computed<Column[]>(() => {
+  const lineups = firstTeamLineups.value;
+  const position = (row: Player) => lineups.primary.get(String(row.id)) || lineups.backup.get(String(row.id)) || '–';
+  return [
   { key: 'sl', label: 'Shortlist', width: 34, star: true },
   { key: 'name', label: 'Name', width: 180, sticky: true },
   { key: 'age', label: 'Age', width: 50, align: 'right', format: (_v, row) => String(getAge(row) ?? '–') },
   { key: 'pos', label: 'Position', width: 95, format: (_v, row) => positionLabel(row) },
+  ...(props.mode === 'myplayer' ? [{
+    key: 'bestXi', label: 'Best XI', width: 85,
+    localSort: true,
+    sortValue: (row: Player) => {
+      const index = POS_ORDER.indexOf(position(row) as typeof POS_ORDER[number]);
+      return index < 0 ? null : index;
+    },
+    format: (_v: unknown, row: Player) => position(row),
+  }] : []),
   { key: 'club', label: 'Club', width: 175, format: (_v, row) => clubLabel(row) },
   { key: 'div', label: 'Division', width: 190, defHidden: true, format: (_v, row) => divisionLabel(row) || '–' },
   { key: 'nat', label: 'Nationality', width: 115, format: (_v, row) => natsLabel(row) },
@@ -69,7 +115,8 @@ const columns = computed<Column[]>(() => [
   },
   {
     key: 'metapa',
-    label: 'Meta PA',
+    label: 'PA Meta',
+    title: () => 'Meta calculated from projected attributes using the formula selected in Settings',
     width: 68,
     align: 'right',
     format: (_v, row) => {
@@ -98,7 +145,8 @@ const columns = computed<Column[]>(() => [
   { key: 'height', label: 'Height', width: 70, align: 'right', defHidden: true, format: (v) => (v ? v + ' cm' : '–') },
   { key: 'foot', label: 'Foot', width: 75, defHidden: true, format: (_v, row) => footLabel(row) },
   ...(displayAllMeta.value ? allMetaColumns : []),
-]);
+  ];
+});
 
 const rows = computed<any[]>((previous) => state.mode === props.mode ? state.filtered : previous ?? []);
 const selectedIds = ref<Set<number>>(new Set());
@@ -129,8 +177,18 @@ function clearSelection(): void {
            <UiCheckbox v-model="state.myPlayerTeamFilter" :value="team.key" :aria-label="team.label" @change="applyFilters" />
           {{ team.label }}
         </label>
+        <label class="ml-auto flex cursor-pointer items-center gap-1.5">
+          <UiCheckbox v-model="highlightLineups" aria-label="Highlight Best XI" />
+          Highlight Best XI
+        </label>
       </div>
       <FilterChips />
+      <p v-if="mode === 'myplayer'" class="text-xs text-slate-400">
+        First team only:
+        <span class="rounded bg-emerald-500/20 px-2 text-emerald-300">Best XI</span>
+        <span class="ml-2 rounded bg-yellow-400/20 px-2 text-yellow-300">Backup XI</span>
+        · {{ state.bestXiFormation }} · Meta · Includes unavailable players
+      </p>
       <BulkBar :count="selectedIds.size" mode="players" @add="addSelectedToShortlist" @clear="clearSelection">
         <template #default><GetInterest v-if="mode === 'players'" :selected-ids="selectedIds" /></template>
         <template #actions><PreviewToggle /></template>
@@ -140,6 +198,7 @@ function clearSelection(): void {
         v-else
         :columns="columns"
         :rows="rows"
+        :row-color="mode === 'myplayer' && highlightLineups ? lineupRowColor : undefined"
         storage-key="players"
         population="players"
         selectable

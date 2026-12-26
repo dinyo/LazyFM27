@@ -8,6 +8,7 @@ import { selectedNations } from '../lib/nationGroups';
 import { api, onDumpChunk, onDumpEnd } from '../lib/bridge';
 import { adaptFmfDump, normalizeShortlistIds } from '../lib/parse-core.js';
 import { playingTimeScore } from '../lib/playing-time';
+import { NON_CONTRACT } from '../lib/contractTypes';
 import {
   POS_RANK,
   caGrowth,
@@ -101,7 +102,8 @@ export function rowsById(rows: any[]): Map<string, any> {
   rows = toRaw(rows);
   let index = rowIndexes.get(rows);
   if (!index) {
-    index = new Map(rows.map((row) => [String(row.id), row]));
+    index = new Map();
+    for (const row of rows) index.set(String(row.id), row);
     rowIndexes.set(rows, index);
   }
   return index;
@@ -141,6 +143,8 @@ type FilterState = {
   wonderkidOnly: boolean;
   transferStatus: string;
   contract: string;
+  contractExpiry: string;
+  contractTypes: string[];
   role: string;
   staffRole: string;
   recruitableOnly: boolean;
@@ -196,6 +200,8 @@ function createFilterDefaults(): FilterState {
     wonderkidOnly: false,
     transferStatus: '',
     contract: '',
+    contractExpiry: '',
+    contractTypes: [],
     role: '',
     staffRole: '',
     recruitableOnly: true,
@@ -260,6 +266,9 @@ function persistFilterTab(mode = state.mode): void {
     filters: JSON.parse(JSON.stringify(toRaw(state.filters))),
     metaViewPos: state.metaViewPos,
     histPeriod: state.histPeriod,
+    sortKey: state.sortKey,
+    sortDir: state.sortDir,
+    secondarySorts: state.secondarySorts,
   };
   if (filterPersistTimer != null) clearTimeout(filterPersistTimer);
   filterPersistTimer = setTimeout(() => {
@@ -277,6 +286,9 @@ function restoreFilterTab(mode: string): void {
   Object.assign(state.filters, normalizeFilters(snapshot.filters ?? stored));
   state.metaViewPos = normalizeMetaPosition(snapshot.metaViewPos);
   if (typeof snapshot.histPeriod === 'string') state.histPeriod = snapshot.histPeriod;
+  state.sortKey = typeof snapshot.sortKey === 'string' ? snapshot.sortKey : 'ca';
+  state.sortDir = snapshot.sortDir === 1 ? 1 : -1;
+  state.secondarySorts = normalizeSecondarySorts(snapshot.secondarySorts);
 }
 
 const initialSnapshot = filterTabSnapshots.players;
@@ -284,6 +296,12 @@ const initialSnapshotObject = initialSnapshot && typeof initialSnapshot === 'obj
   ? initialSnapshot as Record<string, unknown>
   : {};
 const initialFilters = normalizeFilters(initialSnapshotObject.filters ?? initialSnapshot);
+
+function normalizeSecondarySorts(value: unknown): Array<{ key: string; dir: number }> {
+  return Array.isArray(value) ? value.filter((item) =>
+    item && typeof item.key === 'string' && (item.dir === 1 || item.dir === -1),
+  ).map(({ key, dir }) => ({ key, dir })) : [];
+}
 
 export const state = reactive({
   mode: 'players',
@@ -306,8 +324,9 @@ export const state = reactive({
     ? initialSnapshotObject.histPeriod
     : sread('fm27ms_histperiod', 'last'),
 
-  sortKey: 'ca',
-  sortDir: -1,
+  sortKey: typeof initialSnapshotObject.sortKey === 'string' ? initialSnapshotObject.sortKey : 'ca',
+  sortDir: initialSnapshotObject.sortDir === 1 ? 1 : -1,
+  secondarySorts: normalizeSecondarySorts(initialSnapshotObject.secondarySorts),
   // Snapshot records are immutable to the renderer. Detail patches replace
   // the selection, so Vue only needs to track the selected reference.
   selected: shallowRef<any>(null),
@@ -328,17 +347,16 @@ export const state = reactive({
   hideCapa: false,
   hideMeta: false,
   genderPreference: sread('fm27ms_gender', 'both') as 'both' | 'men' | 'women',
+  nameSort: sread('fm27ms_name_sort', 'first') === 'last' ? 'last' : 'first',
   role: sread('fm27ms_role', ''),
   compare: [] as number[],
   refYear: new Date().getFullYear(),
   refDoy: 183,
   wagePer: sread('fm27ms_wageper', 'w'),
   cur: sread('fm27ms_cur', '£'),
-  metaViewPos: normalizeMetaPosition(
-    typeof initialSnapshotObject.metaViewPos === 'string'
-      ? initialSnapshotObject.metaViewPos
-      : sread('fm27ms_metaviewpos', ''),
-  ),
+  // null is an intentional "no position" selection. Never revive the retired
+  // global setting (often ST) when a tab is empty or has no saved selection.
+  metaViewPos: normalizeMetaPosition(initialSnapshotObject.metaViewPos),
 
   xiTeamFilter: jarr<string>('fm27ms_xi_team_filter', ['first']),
   xiProfThreshold: intInRange('fm27ms_xi_prof_threshold', 15, 1, 20),
@@ -393,7 +411,7 @@ function foldedOwner(p: any): string {
 
 const SORT_COLLATOR = new Intl.Collator('en');
 
-function proficiencyThreshold(value: unknown): number {
+export function proficiencyThreshold(value: unknown): number {
   const text = String(value ?? '').trim();
   if (!text) return 15;
   // superscout24 uses parseInt for this field: 15.9 means 15, not 16.
@@ -420,10 +438,17 @@ function bestPosRank(p: any): number {
   return list.length ? Math.min(...list.map((x) => POS_RANK[x] ?? 98)) : 99;
 }
 
+export function nameSortValue(name: unknown): string {
+  const fullName = String(name ?? '').trim();
+  if (state.nameSort !== 'last') return fullName;
+  const words = fullName.split(/\s+/);
+  return `${words[words.length - 1]} ${fullName}`;
+}
+
 function sortValue(p: any, key: string): number | string | null {
   switch (key) {
     case 'name':
-      return p.name || '';
+      return nameSortValue(p.name);
     case 'age':
       return p._domain?.age ?? (p.birthYear ? state.refYear - p.birthYear - ((p.birthDoy || 0) > state.refDoy ? 1 : 0) : p.age ?? null);
     case 'ca':
@@ -561,7 +586,7 @@ function applyFiltersNow(): void {
   const shortlist = toRaw(state.shortlist);
   const cacheable = window.api?.host === 'wails' && !state.interestTrials.size;
   const cacheKey = cacheable ? JSON.stringify([
-    f, state.metaViewPos, metaRevision, state.genderPreference,
+    f, state.metaViewPos, metaRevision, state.genderPreference, state.nameSort,
     state.hideCapa, state.histPeriod, state.myPlayerTeamFilter, meta.myClub, meta.myClubId,
     meta.myClubGender, (isShortlist || f.shortlistOnly) ? [...shortlist] : null,
   ]) : '';
@@ -585,6 +610,10 @@ function applyFiltersNow(): void {
 function filterRows(rows: any[], f: FilterState, isStaff: boolean, isShortlist: boolean, isMyPlayer: boolean): any[] {
   const { refYear, refDoy, meta } = state;
   const shortlist = toRaw(state.shortlist);
+  const history = state.hist ? toRaw(state.hist) : null;
+  const historyMap = history ? toRaw(history.map) : null;
+  const interestTrials = toRaw(state.interestTrials);
+  const interestKind = state.interestKind;
   const q = fold(f.search.trim());
   const nat = fold(f.nat.trim());
   const matchesNation = selectedNations(f);
@@ -594,9 +623,9 @@ function filterRows(rows: any[], f: FilterState, isStaff: boolean, isShortlist: 
   const developmentEnabled =
     !isStaff &&
     !state.hideCapa &&
-    !!state.hist &&
-    state.hist.dates.length >= 2 &&
-    state.hist.map.size > 0;
+    !!history &&
+    history.dates.length >= 2 &&
+    !!historyMap?.size;
   const threshold = proficiencyThreshold(f.posMinProf);
   const myClubOnly = !isStaff && (f.myClubOnly || isMyPlayer);
   const myClub = myClubOnly ? fold(state.meta.myClub || '') : '';
@@ -616,7 +645,11 @@ function filterRows(rows: any[], f: FilterState, isStaff: boolean, isShortlist: 
       })
     : rows;
   const hasKnownMyPlayerTeam = isMyPlayer && ownRows.some((p) => squadTeamGroup(p, meta) !== null);
-  const contractMax = f.contract === 'exp6' ? 6 : f.contract === 'exp12' ? 12 : 0;
+  const expiry = f.contractExpiry || (f.contract.startsWith('exp') ? f.contract : '');
+  const contractMax = ({ exp1: 1, exp3: 3, exp6: 6, exp12: 12 } as Record<string, number>)[expiry] ?? 0;
+  const nonContract = f.contractTypes?.includes(NON_CONTRACT);
+  const expired = f.contractTypes?.includes('expired');
+  const checkExpiry = contractMax > 0 || expiry === 'expired';
   const selectedInterest = !isStaff && state.interestTrials.size && interestLevels.includes(f.gameInterest)
     ? f.gameInterest : '';
   const checkInterest = !isStaff && !isMyPlayer && state.interestTrials.size > 0 &&
@@ -640,8 +673,8 @@ function filterRows(rows: any[], f: FilterState, isStaff: boolean, isShortlist: 
     if (!name || name === '?') return false;
     if (!isStaff && (f.shortlistOnly || isShortlist) && !shortlist.has(p.id)) return false;
     if (developmentEnabled && f.newOnly) {
-      const historyPoint = state.hist?.map?.get(Number(p.id));
-      if (!(historyPoint?.[4] != null && historyPoint[4] > (state.hist?.refIdx ?? -1))) return false;
+      const historyPoint = historyMap?.get(Number(p.id));
+      if (!(historyPoint?.[4] != null && historyPoint[4] > (history?.refIdx ?? -1))) return false;
     }
     if (q && !foldedSearch(p).includes(q)) return false;
     const age = p._domain?.age ?? (p.birthYear
@@ -677,10 +710,10 @@ function filterRows(rows: any[], f: FilterState, isStaff: boolean, isShortlist: 
     if (!isStaff && f.loanStatus === 'loan' && !isOnLoan(p)) return false;
     if (!isStaff && f.loanStatus === 'notLoan' && isOnLoan(p)) return false;
     if (checkInterest || selectedInterest) {
-      const result = state.interestTrials.get(p.id);
+      const result = interestTrials.get(p.id);
       if (checkInterest && !(f.interestInTransfer && trialLabel(result?.transfer) === 'Interested') &&
           !(f.interestInLoan && trialLabel(result?.loan) === 'Interested')) return false;
-      if (selectedInterest && trialLabel(result?.[state.interestKind]) !== selectedInterest) return false;
+      if (selectedInterest && trialLabel(result?.[interestKind]) !== selectedInterest) return false;
     }
     if (f.euOnly && !isEu(p)) return false;
     if (!matchesNation(p)) return false;
@@ -690,9 +723,12 @@ function filterRows(rows: any[], f: FilterState, isStaff: boolean, isShortlist: 
     if (f.transferStatus === 'loan' && !p.loanListed) return false;
     if (f.transferStatus === 'any' && !p.listed && !p.loanListed) return false;
     if (f.contract === 'free' && !isFree(p)) return false;
-    if (contractMax) {
-      const m = monthsUntil(p.expires);
-      if (m == null || m > contractMax) return false;
+    if (nonContract || expired || checkExpiry) {
+      const matchesType = nonContract && p.contractType === NON_CONTRACT;
+      const m = checkExpiry || (expired && !matchesType)
+        ? (p._domain?.monthsUntil !== undefined ? p._domain.monthsUntil : monthsUntil(p.expires)) : null;
+      if ((nonContract || expired) && !matchesType && !(expired && m != null && m < 0)) return false;
+      if (checkExpiry && (m == null || (expiry === 'expired' ? m >= 0 : m < 0 || m > contractMax))) return false;
     }
     if (isStaff && f.staffRole && !staffRoleKeys(p).includes(f.staffRole)) return false;
     if (isStaff && f.recruitableOnly && !isRecruitableStaff(p)) return false;
@@ -804,32 +840,32 @@ export function resetData(): void {
 
 /** Load the history baseline used by the Growth / Value-before columns. Never throws. */
 let historyLoad: {
-  manager: string; period: string; players: any[]; promise: Promise<void>;
+  saveName: string; manager: string; period: string; players: any[]; promise: Promise<void>;
 } | null = null;
 
 export function loadHistory(): Promise<void> {
+  const saveName = String(state.meta.saveName || '');
   const manager = state.meta.manager || '';
   const period = state.histPeriod;
   const players = toRaw(state.players);
-  if (historyLoad && historyLoad.manager === manager && historyLoad.period === period && historyLoad.players === players) {
+  if (historyLoad && historyLoad.saveName === saveName && historyLoad.manager === manager && historyLoad.period === period && historyLoad.players === players) {
     return historyLoad.promise;
   }
-  const current = () => (state.meta.manager || '') === manager &&
+  const current = () => String(state.meta.saveName || '') === saveName && (state.meta.manager || '') === manager &&
     state.histPeriod === period && toRaw(state.players) === players;
-  const promise = loadHistoryInternal(current);
-  historyLoad = { manager, period, players, promise };
+  const promise = loadHistoryInternal(saveName, manager, current);
+  historyLoad = { saveName, manager, period, players, promise };
   return promise;
 }
 
-async function loadHistoryInternal(current: () => boolean): Promise<void> {
+async function loadHistoryInternal(saveName: string, manager: string, current: () => boolean): Promise<void> {
   if (!window.api?.historyDeltas || !state.meta.manager) {
     state.hist = null;
     await syncDomainHistory(current);
     return;
   }
   try {
-    const manager = state.meta.manager || 'default';
-    const { dates } = await window.api.historyDeltas(manager);
+    const { dates } = await window.api.historyDeltas(saveName, manager || 'default');
     if (!current()) return;
     if (!Array.isArray(dates) || dates.length < 2) {
       state.hist = { map: new Map(), dates: dates || [], refIdx: 0 };
@@ -847,7 +883,7 @@ async function loadHistoryInternal(current: () => boolean): Promise<void> {
       const targetText = target.toISOString().slice(0, 10);
       ref = dates.find((date) => date >= targetText) || dates[0];
     }
-    const { p } = await window.api.historyDeltas(manager, ref);
+    const { p } = await window.api.historyDeltas(saveName, manager || 'default', ref);
     if (!current()) return;
     const map = new Map<number, [number | null, number | null, number | null, number | null, number | null]>(
       Object.entries(p || {}).map(([uid, v]) => [Number(uid), v as any]),
@@ -971,15 +1007,13 @@ function loadDumpInternal(recordHistory: boolean): Promise<boolean> {
         const id = Number(player.id);
         if (player.club || player.worldRep !== 0xffff || saved.has(id)) {
           visiblePlayers.push(player);
-          known.add(id);
+          if (saved.has(id)) known.add(id);
         }
       }
       state.allPlayers = markRaw(all);
       state.interestTrials.clear();
       state.players = markRaw(visiblePlayers);
       state.staff = markRaw(Array.isArray(adapted.staff) ? adapted.staff : []);
-      rowsById(state.allPlayers);
-      rowsById(state.staff);
       state.clubs = markRaw(Array.isArray(adapted.clubs) ? adapted.clubs : []);
       state.meta = markRaw(adapted.meta || {});
       state.hist = null;
@@ -992,7 +1026,7 @@ function loadDumpInternal(recordHistory: boolean): Promise<boolean> {
       let historyRecorded: Promise<unknown> = Promise.resolve();
       if (recordHistory) {
         try {
-          historyRecorded = window.api.historyAdd(state.meta.manager, state.meta.gameDate, state.players).catch(() => {
+           historyRecorded = window.api.historyAdd(state.meta.saveName || '', state.meta.manager, state.meta.gameDate, state.players).catch(() => {
             // A failed history snapshot must not invalidate the loaded dump.
           });
         } catch {

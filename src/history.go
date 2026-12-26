@@ -49,7 +49,11 @@ func (a *App) cachedHistory(path string) history {
 	return h
 }
 
-func (a *App) historyPath(manager string) string {
+func (a *App) historyPath(saveName, manager string) string {
+	if saveName = strings.ToLower(strings.TrimSpace(saveName)); saveName != "" {
+		hash := sha1.Sum([]byte(saveName))
+		return filepath.Join(a.dataDir, "history", fmt.Sprintf("save-%x.json", hash[:8]))
+	}
 	if manager == "" {
 		manager = "default"
 	}
@@ -104,13 +108,13 @@ func number(value *float64) float64 {
 	return *value
 }
 
-func (a *App) HistoryAdd(manager, date string, players []historyPlayer) error {
+func (a *App) HistoryAdd(saveName, manager, date string, players []historyPlayer) error {
 	if manager == "" || len(date) != 10 {
 		return nil
 	}
 	a.historyMu.Lock()
 	defer a.historyMu.Unlock()
-	path := a.historyPath(manager)
+	path := a.historyPath(saveName, manager)
 	reset, _ := os.ReadFile(path + ".reset")
 	if date <= strings.TrimSpace(string(reset)) {
 		return nil
@@ -167,9 +171,9 @@ func (a *App) HistoryAdd(manager, date string, players []historyPlayer) error {
 	return nil
 }
 
-func (a *App) HistoryDeltas(manager string, since *string) object {
+func (a *App) HistoryDeltas(saveName, manager string, since *string) object {
 	a.historyMu.Lock()
-	h := a.cachedHistory(a.historyPath(manager))
+	h := a.cachedHistory(a.historyPath(saveName, manager))
 	a.historyMu.Unlock()
 	players := make(map[uint32][5]any)
 	if since != nil {
@@ -198,9 +202,9 @@ func (a *App) HistoryDeltas(manager string, since *string) object {
 	return object{"dates": h.Dates, "ref": since, "p": players}
 }
 
-func (a *App) HistorySeries(id uint32, manager string) object {
+func (a *App) HistorySeries(id uint32, saveName, manager string) object {
 	a.historyMu.Lock()
-	h := a.cachedHistory(a.historyPath(manager))
+	h := a.cachedHistory(a.historyPath(saveName, manager))
 	a.historyMu.Unlock()
 	entries := h.Players[id]
 	if entries == nil {
@@ -209,10 +213,10 @@ func (a *App) HistorySeries(id uint32, manager string) object {
 	return object{"dates": h.Dates, "entries": entries}
 }
 
-func (a *App) HistoryClear(manager, date string) (object, error) {
+func (a *App) HistoryClear(saveName, manager, date string) (object, error) {
 	a.historyMu.Lock()
 	defer a.historyMu.Unlock()
-	path := a.historyPath(manager)
+	path := a.historyPath(saveName, manager)
 	if err := writeLocal(path+".reset", []byte(date)); err != nil {
 		return nil, err
 	}

@@ -46,6 +46,6 @@ if ($Probe) {
     $refs += "/r:$bep\interop\FM.GamePlugin.dll"
     $refs += "/r:$GamePath\dotnet\Microsoft.Win32.Primitives.dll"
     $extra = foreach ($n in 'System.IO.Pipes','System.Linq','System.Threading','System.Threading.Tasks.Parallel','System.Collections.Concurrent','System.Memory','System.Text.RegularExpressions','System.Text.Encoding.Extensions','System.Runtime.Extensions') { "/r:$GamePath\dotnet\$n.dll" }
-    & $csc /nologo /noconfig /nostdlib /deterministic /optimize /unsafe /target:library "/out:$Output" @refs @extra @reader "$PSScriptRoot\Scout.cs" "$PSScriptRoot\Plugin.cs" "$PSScriptRoot\HolidayCredit.cs" "$PSScriptRoot\SelectionProbe.cs" "$PSScriptRoot\PlayingTimeHappiness.cs" "$PSScriptRoot\DebugTransferValueProbe.cs"
+    & $csc /nologo /noconfig /nostdlib /deterministic /optimize /unsafe /target:library "/out:$Output" @refs @extra @reader "$PSScriptRoot\Scout.cs" "$PSScriptRoot\Plugin.cs" "$PSScriptRoot\HolidayCredit.cs" "$PSScriptRoot\PressConferenceCredit.cs" "$PSScriptRoot\SelectionProbe.cs" "$PSScriptRoot\PlayingTimeHappiness.cs" "$PSScriptRoot\DebugTransferValueProbe.cs"
 }
 if ($LASTEXITCODE) { throw 'LazyFM27 plugin compilation failed.' }

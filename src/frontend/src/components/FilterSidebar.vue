@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import UiInput from './ui/UiInput.vue';
+import ContractTypeFilter from './ContractTypeFilter.vue';
+import { contractExpiryDraft, contractTypesDraft, supportedContractTypes } from '../lib/contractTypes';
 import { nationOptions } from '../lib/nationGroups';
 import { interestLevels } from '../lib/interest';
 import UiCheckbox from './ui/UiCheckbox.vue';
@@ -177,7 +179,9 @@ const filters = reactive({
   div: String(f.div ?? ''),
   gender: String(f.gender ?? ''),
   transferStatus: String(f.transferStatus || (f.listedOnly ? 'any' : '')),
-  contract: String(f.contract || (f.freeOnly ? 'free' : '')),
+  contract: f.contract === 'free' || f.freeOnly ? 'free' : '',
+  contractExpiry: contractExpiryDraft(f),
+  contractTypes: contractTypesDraft(f),
   staffRole: String(f.staffRole ?? ''),
   euOnly: Boolean(f.euOnly),
   ukIrelandOnly: Boolean(f.ukIrelandOnly),
@@ -227,7 +231,9 @@ function readDraftFromStore() {
     div: String(f.div ?? ''),
     gender: String(f.gender ?? ''),
     transferStatus: String(f.transferStatus || (f.listedOnly ? 'any' : '')),
-    contract: String(f.contract || (f.freeOnly ? 'free' : '')),
+    contract: f.contract === 'free' || f.freeOnly ? 'free' : '',
+    contractExpiry: contractExpiryDraft(f),
+    contractTypes: contractTypesDraft(f),
     staffRole: String(f.staffRole ?? ''),
     euOnly: Boolean(f.euOnly),
     ukIrelandOnly: Boolean(f.ukIrelandOnly),
@@ -396,9 +402,13 @@ const loanStatusOptions = [
 ];
 const contractOptions = [
   { value: '', label: 'All' },
-  { value: 'free', label: 'Free agent' },
-  { value: 'exp6', label: '< 6 mo' },
-  { value: 'exp12', label: '< 1 yr' },
+  { value: 'free', label: 'No contract / Free agent' },
+];
+const contractExpiryOptions = [
+  { value: '', label: 'Any' },
+  { value: 'expired', label: 'Expired' },
+  { value: 'exp6', label: 'Within 6 months' },
+  { value: 'exp12', label: 'Within 12 months' },
 ];
 const interestSelectOptions = computed(() => [
   { value: '', label: interestOptions.value.length ? 'All' : 'Read selected players first' },
@@ -475,6 +485,8 @@ function commitNow(): void {
     f.gender = filters.gender as typeof f.gender;
     f.transferStatus = filters.transferStatus as typeof f.transferStatus;
     f.contract = filters.contract as typeof f.contract;
+    f.contractExpiry = filters.contractExpiry;
+    f.contractTypes = supportedContractTypes(filters.contractTypes);
     f.staffRole = filters.staffRole;
     f.euOnly = filters.euOnly;
     f.ukIrelandOnly = filters.ukIrelandOnly;
@@ -576,6 +588,8 @@ const active = computed(() => ({
     filters.gender !== '' ||
     filters.transferStatus !== '' ||
     filters.contract !== '' ||
+    filters.contractExpiry !== '' ||
+    filters.contractTypes.length > 0 ||
     filters.gameInterest !== '' || f.interestInTransfer || f.interestInLoan,
   development:
     !staffMode.value &&
@@ -614,6 +628,8 @@ function reset(): void {
     gender: '',
     transferStatus: '',
     contract: '',
+    contractExpiry: '',
+    contractTypes: [],
     staffRole: '',
     euOnly: false,
     ukIrelandOnly: false,
@@ -662,6 +678,8 @@ function reset(): void {
     wageMax: null,
     transferStatus: '',
     contract: '',
+    contractExpiry: '',
+    contractTypes: [],
     staffRole: '',
     euOnly: false,
     ukIrelandOnly: false,
@@ -750,7 +768,10 @@ function loadPreset(): void {
     wageMin: f.wageMin == null ? '' : String(f.wageMin), wageMax: f.wageMax == null ? '' : String(f.wageMax),
     nat: String(f.nat ?? ''), div: String(f.div ?? ''),
     gender: String(f.gender ?? ''), transferStatus: String(f.transferStatus ?? ''),
-    contract: String(f.contract ?? ''), staffRole: String(f.staffRole ?? ''),
+    contract: f.contract === 'free' || f.freeOnly ? 'free' : '',
+    contractExpiry: contractExpiryDraft(f),
+    contractTypes: contractTypesDraft(f),
+    staffRole: String(f.staffRole ?? ''),
     euOnly: Boolean(f.euOnly), recruitableOnly: Boolean(f.recruitableOnly),
     ukIrelandOnly: Boolean(f.ukIrelandOnly), overseasOnly: Boolean(f.overseasOnly),
     shortlistOnly: Boolean(f.shortlistOnly), myClubOnly: Boolean(f.myClubOnly), freeOnly: false,
@@ -963,6 +984,11 @@ onBeforeUnmount(() => window.clearTimeout(commitTimer));
         <UiSelect v-model="filters.contract" :options="contractOptions" class="w-full" aria-label="Contract" @update:model-value="commitNow" />
       </label>
       <label class="flex flex-col gap-1 text-slate-400">
+        Contract expiry
+        <UiSelect v-model="filters.contractExpiry" :options="contractExpiryOptions" class="w-full" aria-label="Contract expiry" @update:model-value="commitNow" />
+      </label>
+      <ContractTypeFilter v-model="filters.contractTypes" @update:model-value="commitNow" />
+      <label class="flex flex-col gap-1 text-slate-400">
         Loan status
         <UiSelect v-model="filters.loanStatus" :options="loanStatusOptions" class="w-full" aria-label="Loan status" @update:model-value="commitNow" />
       </label>
@@ -1108,6 +1134,7 @@ onBeforeUnmount(() => window.clearTimeout(commitTimer));
 
             <section v-if="!staffMode" class="space-y-3 rounded-lg border border-slate-800 bg-slate-950/40 p-3">
               <h3 class="font-semibold text-slate-200">Value &amp; contract</h3>
+              <ContractTypeFilter v-model="filters.contractTypes" @update:model-value="commitNow" />
               <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 <label v-for="range in [
                   { label: 'Estimated value', min: 'valueMin', max: 'valueMax' },
@@ -1127,6 +1154,9 @@ onBeforeUnmount(() => window.clearTimeout(commitTimer));
                 </label>
                 <label class="flex flex-col gap-1 text-slate-400">Contract
                   <UiSelect v-model="filters.contract" :options="contractOptions" aria-label="Contract" @update:model-value="commitNow" />
+                </label>
+                <label class="flex flex-col gap-1 text-slate-400">Contract expiry
+                  <UiSelect v-model="filters.contractExpiry" :options="contractExpiryOptions" aria-label="Contract expiry" @update:model-value="commitNow" />
                 </label>
               </div>
             </section>

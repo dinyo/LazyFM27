@@ -244,7 +244,10 @@ internal sealed partial class ProcessMemory
         _vaClone = 0; _snap = 0;
     }
 
-    private byte[] CacheImage(ref byte[] pool, ulong start, ulong end, string name)
+    internal void CacheNavigationImage() =>
+        _gp = CacheImage(ref _gpPool, GpBase, GpEnd, "game_plugin.dll", false);
+
+    private byte[] CacheImage(ref byte[] pool, ulong start, ulong end, string name, bool reportProgress = true)
     {
         if (start == 0 || end <= start) return null;
         ulong len64 = end - start;
@@ -282,7 +285,7 @@ internal sealed partial class ProcessMemory
                 System.Array.Clear(pool, done, want);   // reused buffer: zero the gap explicitly
             done += want;
             long now = Environment.TickCount64;
-            if (now - lastStatusMs >= 500 || done == len)
+            if (reportProgress && (now - lastStatusMs >= 500 || done == len))
             {
                 lastStatusMs = now;
                 SnapshotCapture.ReportProgress($"Caching {name}",

@@ -16,17 +16,10 @@ export interface CompareColumn {
 <script setup lang="ts">
 import ClubName from '../ClubName.vue';
 import { computed } from 'vue';
-import {
-  createSortedRowModel,
-  rowSortingFeature,
-  tableFeatures as createTableFeatures,
-  useTable,
-  type ColumnDef,
-  type SortingState,
-} from '@tanstack/vue-table';
 import { metricText, type Metric } from '../../lib/analysis';
 import { metricValueColorClass, type RankedMetric } from '../../lib/rankings';
 import UiIcon from '../ui/UiIcon.vue';
+import { sortByRules, useMultiSort } from '../../lib/multi-sort';
 
 const props = withDefaults(defineProps<{
   players: Player[];
@@ -39,6 +32,7 @@ const props = withDefaults(defineProps<{
   externalOrder?: boolean;
   limit?: number;
   widths?: Record<string, number>;
+  rowClass?: (player: Player, pos: string) => string;
 }>(), {
   metrics: () => [],
   columns: () => [],
@@ -79,9 +73,6 @@ const columns = computed<CompareColumn[]>(() => [
   ]),
 ]);
 
-const collator = new Intl.Collator('en', { numeric: true });
-const tableFeatureConfig = createTableFeatures({ rowSortingFeature, sortedRowModel: createSortedRowModel() });
-
 function valueOf(column: CompareColumn, player: Player): unknown {
   try {
     return column.get(player, props.pos);
@@ -90,47 +81,33 @@ function valueOf(column: CompareColumn, player: Player): unknown {
   }
 }
 
-function compareValues(a: unknown, b: unknown): number {
-  if (a == null || a === '') return b == null || b === '' ? 0 : 1;
-  if (b == null || b === '') return -1;
-  if (typeof a === 'number' && typeof b === 'number') return a - b;
-  const an = Number(a);
-  const bn = Number(b);
-  if (Number.isFinite(an) && Number.isFinite(bn)) return an - bn;
-  return collator.compare(String(a), String(b));
-}
-
-const sorting = computed<SortingState>(() =>
-  !props.externalOrder && props.sortKey ? [{ id: props.sortKey, desc: props.sortDir < 0 }] : [],
-);
-
-const columnDefs = computed<ColumnDef<typeof tableFeatureConfig, Player>[]>(() =>
-  columns.value.map((column) => ({
-    id: column.key,
-    accessorFn: (player: Player) => valueOf(column, player),
-    sortFn: (rowA, rowB, id) => compareValues(rowA.getValue(id), rowB.getValue(id)),
-    header: column.label,
-  })),
-);
-
-const table = useTable<typeof tableFeatureConfig, Player>({
-  features: tableFeatureConfig,
-  data: computed(() => props.players),
-  columns: columnDefs,
-  state: computed(() => ({ sorting: sorting.value })),
+const multiSort = useMultiSort(() => ({ key: props.sortKey, dir: props.sortDir }));
+const rows = computed(() => {
+  const source = props.externalOrder && !multiSort.override.value
+    ? props.players
+    : sortByRules(props.players, multiSort.rules.value, (player, key) => {
+      const column = columns.value.find(column => column.key === key);
+      return column ? valueOf(column, player) : null;
+    });
+  return source.slice(0, Math.max(0, props.limit));
 });
-
-const rows = computed(() =>
-  table.getRowModel().rows
-    .slice(0, Math.max(0, props.limit))
-    .map((row) => row.original),
-);
+function clickSort(key: string, event: MouseEvent | KeyboardEvent): void {
+  const column = columns.value.find(column => column.key === key);
+  if (!column) return;
+  const sample = props.players.map(player => valueOf(column, player)).find(value => value != null);
+  multiSort.toggle(key, event.shiftKey, typeof sample === 'number');
+  if (!event.shiftKey) emit('sort', key);
+}
+function priority(key: string): number {
+  return multiSort.rules.value.findIndex(rule => rule.key === key) + 1;
+}
 const totalWidth = computed(() =>
   columns.value.reduce((total, column) => total + (props.widths[column.key] || column.width || 74), 0),
 );
 
 function arrow(key: string): string {
-  return key === props.sortKey ? (props.sortDir < 0 ? 'down' : 'up') : '';
+  const rule = multiSort.rules.value.find(rule => rule.key === key);
+  return rule ? (rule.dir < 0 ? 'down' : 'up') : '';
 }
 
 function startResize(event: MouseEvent, key: string): void {
@@ -179,13 +156,17 @@ function dropColumn(key: string): void {
                  class="group relative cursor-pointer whitespace-nowrap px-2 py-1.5 text-left font-medium hover:text-emerald-300"
                 :class="column.align === 'right' ? 'text-right' : ''"
                 :style="columnStyle(column)"
-                @click="emit('sort', column.key)"
+                 tabindex="0"
+                 @click="clickSort(column.key, $event)"
+                 @keydown.enter="clickSort(column.key, $event)"
+                 @keydown.space.prevent="clickSort(column.key, $event)"
                 @dragstart="dragColumn = column.key"
                 @dragover.prevent
                 @drop.prevent="dropColumn(column.key)"
                 @dragend="dragColumn = ''">
                {{ column.label }}
                <UiIcon v-if="arrow(column.key)" :name="`chevron-${arrow(column.key)}`" size="0.8em" class="ml-1 inline-block" />
+               <sup v-if="multiSort.rules.value.length > 1 && priority(column.key)" class="ml-0.5 text-[9px] text-emerald-300">{{ priority(column.key) }}</sup>
                <span class="absolute right-0 top-0 h-full w-1 cursor-col-resize opacity-0 hover:bg-emerald-400/50 group-hover:opacity-100"
                     title="Drag to resize" @mousedown="startResize($event, column.key)" @click.stop />
             </th>
@@ -193,6 +174,7 @@ function dropColumn(key: string): void {
         </thead>
         <tbody>
           <tr v-for="player in rows" :key="player.id"
+              :class="rowClass?.(player, pos)"
               class="cursor-pointer border-t border-slate-700/60 hover:bg-white/5" @click="emit('select', player)">
             <td v-for="column in columns" :key="column.key"
                  class="max-w-xs truncate px-2 py-1 text-slate-300"

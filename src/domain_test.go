@@ -8,7 +8,7 @@ import (
 func TestMatchLabGroupOverrides(t *testing.T) {
 	weights := object{"Pace": 12}
 	preset, err := compileMetaPreset(object{
-		"baseline": 8,
+		"baseline":         8,
 		"position_weights": object{"GK": weights, "WB": weights, "AMC": weights},
 		"group_scale":      object{"GK": 1, "WB": 1, "AMC": 1},
 		"proficiency_test": object{
@@ -32,7 +32,7 @@ func TestMatchLabGroupOverrides(t *testing.T) {
 func TestMatchLabSkipsUnknownAttributes(t *testing.T) {
 	preset, err := compileMetaPreset(object{
 		"baseline": 8, "ignore_zero_attributes": true,
-		"group_scale": object{"AM": 1},
+		"group_scale":      object{"AM": 1},
 		"position_weights": object{"AM": object{"Vision": 12, "Pace": 12}},
 	})
 	if err != nil {
@@ -222,7 +222,7 @@ func TestEnrichPlayerReusesGroupScoresWithoutChangingPositionResults(t *testing.
 	}
 	meta := object{"gameYear": 2027.0, "gameDate": "2027-06-15"}
 	positions := playerPositions(player)
-	projection := projectPlayerAttrsForPositions(player, playerAge(player, meta), positions)
+	projection := preset.projectAttributes(player, playerAge(player, meta), positions)
 	wantScores, wantPAScores := object{}, object{}
 	for _, position := range positions {
 		group := metaGroupByPosition[position]
@@ -327,15 +327,15 @@ func TestApplyDomainFiltersSupportsAdvancedRangesAttributesAndGender(t *testing.
 				"id": 1, "name": "Male prospect", "gender": 0, "club": "Town",
 				"height": 180.0, "foot": "Left", "value": 1_000_000.0,
 				"ambition": 10.0,
-				"attrs": object{"Acceleration": 15.0},
-				"_domain": object{"age": 19.0, "free": false, "eu": true},
+				"attrs":    object{"Acceleration": 15.0},
+				"_domain":  object{"age": 19.0, "free": false, "eu": true},
 			},
 			object{
 				"id": 2, "name": "Female prospect", "gender": 1, "club": "Town",
 				"height": 190.0, "foot": "Right", "value": 2_000_000.0,
 				"ambition": 18.0,
-				"attrs": object{"Acceleration": 19.0},
-				"_domain": object{"age": 20.0, "free": false, "eu": true},
+				"attrs":    object{"Acceleration": 19.0},
+				"_domain":  object{"age": 20.0, "free": false, "eu": true},
 			},
 		},
 		"staff": []any{},
@@ -354,7 +354,7 @@ func TestApplyDomainFiltersSupportsAdvancedRangesAttributesAndGender(t *testing.
 			},
 		},
 		"genderPreference": "men",
-		"sortKey": "name", "sortDir": 1,
+		"sortKey":          "name", "sortDir": 1,
 		"shortlist": []any{}, "history": object{"enabled": false, "map": object{}},
 	}
 	ids, err := app.ApplyDomainFilters(request)
@@ -391,7 +391,7 @@ func TestApplyDomainFiltersSupportsLoanStatus(t *testing.T) {
 		"metaPaMin": 0, "metaPaMax": 99, "loanStatus": "loan",
 	}
 	request := object{
-		"mode": "players",
+		"mode":    "players",
 		"filters": filters,
 		"sortKey": "id", "sortDir": 1,
 		"shortlist": []any{}, "history": object{"enabled": false, "map": object{}},
@@ -586,6 +586,40 @@ func TestCalculateSquadAnalysisReturnsGoMembershipAndAggregates(t *testing.T) {
 	}
 	if average := asObject(asObject(position["stats"])["metapa"])["average"]; average != 15.0 {
 		t.Fatalf("ST PA meta average = %v, want 15", average)
+	}
+}
+
+func TestSquadAnalysisBackupExcludesPrimaryAndIgnoresUnavailable(t *testing.T) {
+	players := []any{}
+	for id := 1; id <= 2; id++ {
+		players = append(players, object{
+			"id": id, "posArr": []any{"GK"}, "posProficiency": object{"GK": 20.0},
+			"injured": true, "attrs": object{"reflexes": 15.0},
+			"_domain": object{"teamGroup": "first", "metaByPosition": object{"GK": float64(30 - id)}},
+		})
+	}
+	formation := []any{object{"role": "gk", "line": "gk", "side": "C", "t": 90, "l": 50}}
+	for i := 0; i < 10; i++ {
+		formation = append(formation, object{"role": "af", "line": "fw", "side": "C", "t": 15, "l": 50})
+	}
+	app := &App{domainSnapshot: object{"players": players}}
+	result, err := app.CalculateSquadAnalysis(object{
+		"ids": []any{1, 2}, "groups": []any{"first"}, "formation": formation,
+		"threshold": 15, "ignoredIds": []any{1, 2},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lineups := asObject(result["lineups"])
+	primary := lineups["primary"].(*domainLineupResult)
+	backup := lineups["backup"].(*domainLineupResult)
+	if primary.Filled != 1 || backup.Filled != 1 {
+		t.Fatalf("expected one goalkeeper in each XI: primary=%d backup=%d", primary.Filled, backup.Filled)
+	}
+	first := assignedDomainPlayers(primary)
+	second := assignedDomainPlayers(backup)
+	if !first["1"] || !second["2"] || second["1"] {
+		t.Fatalf("unexpected XI membership: primary=%v backup=%v", first, second)
 	}
 }
 

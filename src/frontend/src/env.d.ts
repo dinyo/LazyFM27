@@ -24,6 +24,7 @@ interface HolidayDashboard {
   installer?: boolean;
   folder: string | null;
   credit: boolean;
+  pressConferenceCredit: boolean;
   running: boolean;
   loaderInstalled: boolean;
   installedVersion: string | null;
@@ -42,6 +43,7 @@ interface AppApi {
     dashboard(): Promise<HolidayDashboard>;
     browse(): Promise<string | null>;
     setCredit(enabled: boolean): Promise<string>;
+    setPressConferenceCredit(enabled: boolean): Promise<string>;
     trainingFixtures(): Promise<{today: string; teams: {id: number; kind: number; group: string; dates: string[]; days: Record<string, number[]> | null}[]}>;
     applyTraining(plan: {team: number; today: string; end: string; dates: string[]; changes: {date: string; from: number[]; to: number[]}[]}): Promise<{verified?: number; days?: Record<string, number[]>}>;
     installPlugin(): Promise<string>;
@@ -81,10 +83,10 @@ interface AppApi {
   setScanConfig(db: string): Promise<{ db: string }>;
   exportFmf(name: string, ids: number[]): Promise<number[]>;
   importFmf(): Promise<{ name: string; ids: number[] } | null>;
-  historyAdd(manager: string, gameDate: string, players: any[]): Promise<any>;
-  historyDeltas(manager: string, since?: string): Promise<any>;
-  historySeries(uid: number, manager: string): Promise<any>;
-  historyClear(manager: string, gameDate?: string): Promise<any>;
+  historyAdd(saveName: string, manager: string, gameDate: string, players: any[]): Promise<any>;
+  historyDeltas(saveName: string, manager: string, since?: string): Promise<any>;
+  historySeries(uid: number, saveName: string, manager: string): Promise<any>;
+  historyClear(saveName: string, manager: string, gameDate?: string): Promise<any>;
 }
 
 interface Window {

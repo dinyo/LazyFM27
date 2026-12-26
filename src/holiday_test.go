@@ -110,3 +110,17 @@ func TestHolidaySettings(t *testing.T) {
 		}
 	}
 }
+
+func TestPressConferenceSettings(t *testing.T) {
+	for _, eol := range []string{"\n", "\r\n"} {
+		input := strings.Join([]string{"[General]", "Other = true", "[Experimental]", "TestHolidayCredit = true", "# keep", "[Other]", "Enabled = true"}, eol)
+		for _, want := range []bool{true, false, true} {
+			input, _ = pressConferenceSettings(input, &want)
+			_, got := pressConferenceSettings(input, nil)
+			_, holiday := holidaySettings(input, nil)
+			if got != want || !holiday || strings.Count(input, "[Experimental]") != 1 || strings.Count(input, "CreditPressConference") != 1 || !strings.HasSuffix(input, "# keep"+eol+"[Other]"+eol+"Enabled = true") {
+				t.Fatal(input)
+			}
+		}
+	}
+}

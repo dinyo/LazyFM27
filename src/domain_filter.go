@@ -133,8 +133,19 @@ func (a *App) ApplyDomainFilters(request object) ([]any, error) {
 			}
 		}
 	}
+	expiry := stringValue(filters["contractExpiry"])
+	if expiry == "" && strings.HasPrefix(stringValue(filters["contract"]), "exp") {
+		expiry = stringValue(filters["contract"])
+	}
 	contractMax := 0.0
-	switch stringValue(filters["contract"]) {
+	types := asSlice(filters["contractTypes"])
+	nonContract := containsString(types, "non-contract")
+	expired := containsString(types, "expired")
+	switch expiry {
+	case "exp1":
+		contractMax = 1
+	case "exp3":
+		contractMax = 3
 	case "exp6":
 		contractMax = 6
 	case "exp12":
@@ -344,9 +355,14 @@ func (a *App) ApplyDomainFilters(request object) ([]any, error) {
 		if stringValue(filters["contract"]) == "free" && domain["free"] != true {
 			continue
 		}
-		if contractMax > 0 {
+		if (nonContract || expired) && !(nonContract && player["contractType"] == "non-contract") {
+			if months, ok := domainNumber(domain["monthsUntil"]); !expired || !ok || months >= 0 {
+				continue
+			}
+		}
+		if contractMax > 0 || expiry == "expired" {
 			months, ok := domainNumber(domain["monthsUntil"])
-			if !ok || months > contractMax {
+			if !ok || (expiry == "expired" && months >= 0) || (expiry != "expired" && (months < 0 || months > contractMax)) {
 				continue
 			}
 		}

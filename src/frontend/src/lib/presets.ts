@@ -1,14 +1,11 @@
 import { computed, reactive, ref } from 'vue';
 import { refreshPresetViews } from '../stores/state';
-import original from '../presets/default_original.json';
-import gkMod from '../presets/default_gk_mod.json';
-import newMethod from '../presets/default_new_method.json';
 import matchLab from '../presets/match_lab';
-import direct from '../presets/default_direct.json';
 import * as models from './models';
 
 export type WeightSegment = { from: number; to: number; pts: number };
 export type Synergy = {
+  blendProduct?: boolean;
   attributes: string[];
   from?: number;
   to?: number;
@@ -42,44 +39,44 @@ export const builtIns: BuiltIn[] = [
   {
     key: 'default_match_lab',
     label: 'FM27 Match Lab',
-    note: 'Default. Based on Match Lab studies 12 and 13b. MC and WM use estimated weights.',
+    note: 'One impact scale for all outfield positions. Goalkeepers use a separate scale. MC and WM weights are estimated.',
     data: asPreset(matchLab),
   },
-  {
-    key: 'default_new_method',
-    label: 'Default Method (Legacy)',
-    note: 'Calibrated weights plus measured attribute-pair synergies.',
-    data: asPreset(newMethod),
-  },
-  {
-    key: 'default_original',
-    label: 'FMArena Weight',
-    note: 'Original measured goalkeeper weights with the standard outfield vector.',
-    data: asPreset(original),
-  },
-  {
-    key: 'default_gk_mod',
-    label: 'FMArena - GK Calibrated',
-    note: 'Goalkeeper weights rescaled with the 1.8x score calibration.',
-    data: asPreset(gkMod),
-  },
 ];
-export const directPreset = asPreset(direct);
 
 const STORAGE_KEY = 'fm27ms_meta_preset';
+const PROJECTION_KEY = 'fm27ms_projection_mode';
+type ProjectionMode = 'new' | 'legacy';
+function savedProjection(): ProjectionMode {
+  try {
+    return localStorage.getItem(PROJECTION_KEY) === 'legacy' ? 'legacy' : 'new';
+  } catch {
+    return 'new';
+  }
+}
+const projection = ref<ProjectionMode>(savedProjection());
+export const projectionMode = computed(() => projection.value);
+
+export function changeProjection(mode: ProjectionMode) {
+  if (mode !== projection.value) return applyPreset(current.data, current.source, mode);
+}
 // Fingerprints of shipped JSON versions. Edited copies can share their name.
-function originalMatchLab(raw: string): boolean {
-  if (raw.length !== 5979 && raw.length !== 9936) return false;
+function retiredBuiltIn(raw: string): boolean {
+  const expected = new Map([
+    [5979, 836320195], [9936, 411251214], [9962, -1224747942], [9950, 539382845],
+    [3758, -1189493656], [3755, 1626401687], [6241, -679023235], [9945, -1387827066],
+  ]).get(raw.length);
+  if (expected === undefined) return false;
   let hash = 0;
   for (const c of raw) hash = (31 * hash + c.charCodeAt(0)) | 0;
-  return hash === 836320195 || hash === 411251214;
+  return hash === expected;
 }
 function readStored(): PresetData | null {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<PresetData>;
-    if (parsed?.name === 'FM27 Meta v2' || (parsed?.name === matchLab.name && originalMatchLab(raw))) {
+    if (parsed?.name === 'FM27 Meta v2' || retiredBuiltIn(raw)) {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(matchLab));
       return matchLab;
     }
@@ -92,7 +89,7 @@ function readStored(): PresetData | null {
 const initial = readStored() ?? builtIns[0].data;
 const current = reactive<{ data: PresetData; source: string }>({
   data: asPreset(initial),
-  source: builtIns.find((b) => b.data.name === initial.name)?.key ?? 'custom',
+  source: JSON.stringify(initial) === JSON.stringify(matchLab) ? builtIns[0].key : 'custom',
 });
 export const activePreset = computed(() => current.data);
 export const activeKey = computed(() => current.source);
@@ -101,22 +98,25 @@ export const presetBusy = ref(false);
 export const presetError = ref('');
 
 /** Install a preset, persist it and refresh every cached score. */
-export async function applyPreset(data: PresetData, source = 'custom'): Promise<void> {
+export async function applyPreset(data: PresetData, source = 'custom', mode = projection.value): Promise<void> {
   if (presetBusy.value) return;
   presetBusy.value = true;
   presetError.value = '';
   try {
     const next = asPreset(data);
-    const results = await window.api?.setDomainPreset?.(next);
+    const runtime = { ...next, projection_mode: mode };
+    const results = await window.api?.setDomainPreset?.(runtime);
     // Publish the revision only once the rows contain the new scores.
     if (results) models.applyDomainResults(results);
-    models.applyMetaPreset(next);
-    window.__lazyfmDomainPreset = next;
+    models.applyMetaPreset(runtime);
+    window.__lazyfmDomainPreset = runtime;
+    projection.value = mode;
     current.data = next;
     current.source = source;
     refreshPresetViews();
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+      localStorage.setItem(PROJECTION_KEY, mode);
     } catch {
       presetError.value = 'Preset applied, but could not be saved.';
     }
@@ -130,15 +130,12 @@ export function loadBuiltIn(key: string): void {
   const preset = builtIns.find((b) => b.key === key);
   if (preset) applyPreset(preset.data, preset.key);
 }
-/** Restore the shipped values of a built-in, discarding any local edits. */
-export function resetBuiltIn(key: string): void {
-  loadBuiltIn(key);
-}
 /** Call once at startup so models and the UI agree on the active preset. */
 export function initPresets(): void {
   // loadSnapshot sends this preset to Go on startup.
-  window.__lazyfmDomainPreset = current.data;
-  models.applyMetaPreset(current.data);
+  const runtime = { ...asPreset(current.data), projection_mode: projection.value };
+  window.__lazyfmDomainPreset = runtime;
+  models.applyMetaPreset(runtime);
 }
 
 /** Pairwise synergy bonus from the active preset (clamped, saturating between from and to). */
@@ -151,20 +148,7 @@ export function synergyBonus(p: { attrs?: Record<string, number>; _metaGroup?: s
   if (domain) return 0;
   const list = current.data.synergies?.[group];
   if (!Array.isArray(list) || !p?.attrs) return 0;
-  let total = 0;
-  for (const s of list) {
-    const keys = s.attributes || [];
-    if (keys.length < 2) continue;
-    const from = s.from ?? 12;
-    const to = s.to ?? 16;
-    if (to <= from) continue;
-    const progress = (k: string) => {
-      const v = p.attrs![k];
-      return Number.isFinite(v) ? Math.max(0, Math.min(1, (v - from) / (to - from))) : 0;
-    };
-    total += Math.max(0, s.points || 0) * Math.min(...keys.map(progress));
-  }
-  return total;
+  return list.reduce((sum, s) => sum + models.metaSynergyContribution(s, key => p.attrs?.[key] ?? null), 0);
 }
 
 export const metaScoreWithSynergy = models.metaScore;

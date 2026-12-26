@@ -14,6 +14,7 @@ import {
   meetsProficiency, metricColumns, metricStats, metricText, playersByExactPosition, positionSlots,
 } from '../lib/analysis';
 import { XI_FORMATIONS, isValidFormation, selectedTeamGroups, type Player, type Slot } from '../lib/bestxi';
+import { squadLineupPositions } from '../lib/squad-lineups';
 import { fmtMoney, fmtWage, fmtDate } from '../lib/format';
 import { fmtPlayingTime } from '../lib/playing-time';
 import {
@@ -76,6 +77,11 @@ const positions = computed(() => {
   return positionSlots(formation.value);
 });
 
+function onlySortChanged(request: object, previous: object | undefined): boolean {
+  return previous != null &&
+    JSON.stringify({ ...request, sort: undefined }) === JSON.stringify({ ...previous, sort: undefined });
+}
+
 activeWatch(watch(
   () => ({
       ids: allPlayerIds.value,
@@ -88,9 +94,9 @@ activeWatch(watch(
     sort: cardSortState(),
     go: useGoAnalysis.value,
   }),
-  async (request) => {
+  async (request, previous) => {
     const revision = ++analysisRevision;
-    goAnalysis.value = null;
+    if (!onlySortChanged(request, previous)) goAnalysis.value = null;
     if (!request.go || !request.ready || !window.api?.calculateSquadAnalysis) {
       goPositionOrder.value = [];
       return;
@@ -168,6 +174,55 @@ const positionCards = computed(() =>
     return { pos, players, metrics, stats };
   }),
 );
+
+const lineupPositions = computed(() => {
+  const primary = new Map<string, string>();
+  const backup = new Map<string, string>();
+  if (useGoAnalysis.value) {
+    for (const [kind, target] of [['primary', primary], ['backup', backup]] as const) {
+      for (const slot of goAnalysis.value?.lineups?.[kind]?.lineup || []) {
+        if (slot.playerId != null) target.set(String(slot.playerId), slot.pos);
+      }
+    }
+  } else {
+    return squadLineupPositions(filteredSquad.value, formation.value, threshold.value);
+  }
+  return { primary, backup };
+});
+
+function lineupRowClass(player: Player, pos: string): string {
+  const id = String(player.id);
+  if (lineupPositions.value.primary.get(id) === pos) return 'bg-emerald-500/20';
+  if (lineupPositions.value.backup.get(id) === pos) return 'bg-yellow-400/20';
+  if (lineupPositions.value.primary.has(id) || lineupPositions.value.backup.has(id)) return 'bg-slate-500/20';
+  return '';
+}
+
+const squadCards = computed(() => {
+  const assigned = new Set(positionCards.value.flatMap((card) => card.players.map((player) => String(player.id))));
+  const players = filteredSquad.value.filter((player) => !assigned.has(String(player.id)));
+  const metrics = metricColumns('', hideCapa.value, hideMeta.value);
+  return [...positionCards.value, ...(players.length ? [{
+    pos: 'No matching position',
+    players,
+    metrics,
+    stats: new Map(metrics.map((metric) => [metric.key, metricStats(players, metric.get)])),
+  }] : [])];
+});
+
+const unmatchedColumns = computed<CompareColumn[]>(() => [
+  { key: 'name', label: 'Name', get: (player) => player.name || '', width: 150 },
+  { key: 'pos', label: 'Position', get: (player) => positionLabel(player), width: 95 },
+  ...metricColumns('', hideCapa.value, hideMeta.value).map((metric): CompareColumn => ({
+    key: metric.key,
+    label: metric.label,
+    get: metric.get,
+    format: (value) => metricText(metric.key, typeof value === 'number' ? value : null, false),
+    cellClass: (value) => metricColor(metric.key, typeof value === 'number' ? value : null),
+    align: 'right',
+    width: 74,
+  })),
+]);
 
 function cardSort(key: string): void {
   const current = (state.anCardSort || {}) as { key?: string; dir?: number };
@@ -261,7 +316,7 @@ function comparisonColumnDefinitions(pos: string): CompareColumn[] {
     },
     {
       key: 'metapa',
-      label: 'Meta PA',
+      label: 'PA Meta',
       get: (p) => metaPaScore(p, pos),
       align: 'right',
       width: 68,
@@ -465,9 +520,9 @@ activeWatch(watch(
       shortlist: Object.fromEntries(positions.value.map((pos) => [pos, state.vsShortlistCounts[pos] ?? 5])),
     },
   }),
-  async (request) => {
+  async (request, previous) => {
     const revision = ++comparisonRevision;
-    goComparisonRows.value = null;
+    if (!onlySortChanged(request, previous)) goComparisonRows.value = null;
     if (!request.go || !window.api?.calculateComparisonRows) return;
     try {
       const result = await window.api.calculateComparisonRows(request);
@@ -541,8 +596,14 @@ function openPlayer(player: Player): void {
       </div>
     </div>
 
-       <div class="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-           <article v-for="card in positionCards" :key="card.pos" class="rounded-lg border border-slate-700 bg-slate-900 p-3">
+       <p class="text-xs text-slate-400">
+         <span class="rounded bg-emerald-500/20 px-2 py-1 text-emerald-300">Best XI</span>
+         <span class="ml-2 rounded bg-yellow-400/20 px-2 py-1 text-yellow-300">Backup XI</span>
+         <span class="ml-2 rounded bg-slate-500/20 px-2 py-1 text-slate-300">Best / Backup XI in another position</span>
+         · Based on Meta · Includes unavailable players · No matching position: below minimum proficiency at every formation position.
+       </p>
+        <div class="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+            <article v-for="card in squadCards" :key="card.pos" class="rounded-lg border border-slate-700 bg-slate-900 p-3">
             <div class="mb-2 flex items-center justify-between">
                <h2 class="text-sm font-semibold text-emerald-300">{{ card.pos }}</h2>
                <span class="text-xs text-slate-400">{{ card.players.length }} players</span>
@@ -565,9 +626,11 @@ function openPlayer(player: Player): void {
             </div>
             <div class="mt-3">
                <CompareTable :players="card.players" :pos="card.pos"
+                              :columns="card.pos === 'No matching position' ? unmatchedColumns : undefined"
+                              :row-class="lineupRowClass"
                              :metrics="card.metrics"
                              :sort-key="cardSortState().key" :sort-dir="cardSortState().dir"
-                             :external-order="useGoAnalysis" :limit="card.players.length"
+                              :external-order="useGoAnalysis && card.pos !== 'No matching position'" :limit="card.players.length"
                             :widths="widths" title="" @sort="cardSort" @select="openPlayer" @resize="resizeColumn" @reorder="reorderColumn" />
             </div>
           </article>

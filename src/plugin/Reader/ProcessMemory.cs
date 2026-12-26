@@ -74,7 +74,7 @@ internal sealed partial class ProcessMemory
     public unsafe uint U32(ulong a) { uint v; return ReadRaw(a, &v, 4) ? v : 0U; }
     public unsafe int I32(ulong a) { int v; return ReadRaw(a, &v, 4) ? v : 0; }
     public unsafe ushort U16(ulong a) { ushort v; return ReadRaw(a, &v, 2) ? v : (ushort)0; }
-    public unsafe byte U8(ulong a) { byte v; return ReadRaw(a, &v, 1) ? v : (byte)0; }
+    public unsafe byte U8(ulong a, byte fallback = 0) { byte v; return ReadRaw(a, &v, 1) ? v : fallback; }
 
     /// <summary>Nested FM string pattern: [addr] -> outer, [outer] -> inner, UTF-8 string at inner+4.</summary>
     public string NestedString(ulong addr, int maxLen = 128)

@@ -290,7 +290,7 @@ export function metricValueColorClass(
   return data.values.length ? rankClass(greater + 1, data.values.length) : '';
 }
 
-/** CSS class for a row's CA, PA, Meta or Meta PA value. */
+/** CSS class for a row's CA, PA, Meta or PA Meta value. */
 export function metricColorClass(
   metric: RankedMetric,
   row: any,

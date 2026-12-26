@@ -18,10 +18,66 @@ registerHooks({
 globalThis.window = { api: {} };
 
 const { state, applyFilters } = await import('../src/stores/state.ts');
+const { contractTypesDraft } = await import('../src/lib/contractTypes.ts');
 const models = await import('../src/lib/models.ts');
+const { nextTick } = await import('vue');
+
+test('player tabs keep independent sort columns and directions', async () => {
+  const switchTab = async (mode) => {
+    state.mode = mode;
+    await nextTick();
+  };
+  state.sortKey = 'name';
+  state.sortDir = 1;
+  await switchTab('shortlist');
+  assert.equal(state.sortKey, 'ca');
+  assert.equal(state.sortDir, -1);
+  state.sortKey = 'age';
+  state.sortDir = 1;
+  await switchTab('myplayer');
+  assert.equal(state.sortKey, 'ca');
+  assert.equal(state.sortDir, -1);
+  state.sortKey = 'pa';
+  state.sortDir = -1;
+  await switchTab('players');
+  assert.equal(state.sortKey, 'name');
+  assert.equal(state.sortDir, 1);
+  await switchTab('shortlist');
+  assert.equal(state.sortKey, 'age');
+  assert.equal(state.sortDir, 1);
+  await switchTab('myplayer');
+  assert.equal(state.sortKey, 'pa');
+  assert.equal(state.sortDir, -1);
+  await switchTab('players');
+  state.sortKey = 'ca';
+  state.sortDir = -1;
+});
 
 test('staff recruitability is enabled by default', () => {
   assert.equal(state.filters.recruitableOnly, true);
+});
+
+test('name sorting can use the first name or the final word without changing display names', () => {
+  const rows = [
+    { id: 1, name: 'Adam Zebra' },
+    { id: 2, name: 'Zoe Adams' },
+    { id: 3, name: 'Pelé' },
+  ];
+  state.sortKey = 'name';
+  state.sortDir = 1;
+  try {
+    state.nameSort = 'first';
+    assert.deepEqual(apply(rows, {}), [1, 3, 2]);
+    state.nameSort = 'last';
+    assert.deepEqual(apply(rows, {}), [2, 3, 1]);
+    state.sortDir = -1;
+    assert.deepEqual(apply(rows, {}), [1, 3, 2]);
+    assert.equal(rows[0].name, 'Adam Zebra');
+  } finally {
+    state.nameSort = 'first';
+    state.sortKey = 'ca';
+    state.sortDir = -1;
+  }
 });
 
 test('playing-time sorting uses numeric score values, with missing scores last', () => {
@@ -99,12 +155,58 @@ function apply(players, filters) {
     notForSaleOnly: false,
     transferStatus: '',
     contract: '',
+    contractExpiry: '',
+    contractTypes: [],
     advF: [],
     ...filters,
   });
   applyFilters();
   return state.filtered.map((p) => p.id);
 }
+
+test('Non-contract ignores removed checkbox values and wages', () => {
+  const types = ['amateur', 'month-to-month', 'non-contract', 'youth'];
+  const rows = types.map((contractType, index) => ({ ...player(index + 1), contractType }));
+  rows.push({ ...player(5), id: 5, wage: 0 }, { ...player(6), id: 6, wage: 1000 });
+  assert.equal(apply(rows, {}).length, 6);
+  const removed = ['full-time', 'part-time', 'amateur', 'youth', 'month-to-month'];
+  assert.equal(apply(rows, { contractTypes: removed }).length, 6);
+  assert.deepEqual(contractTypesDraft({ contractTypes: types }), ['non-contract']);
+  assert.deepEqual(apply(rows, { contractTypes: types }), [3]);
+  assert.deepEqual(apply(rows, { contractTypes: ['non-contract'], ageMin: 21 }), []);
+});
+
+test('contract expiry separates expired dates from upcoming windows and missing dates', () => {
+  const oldMeta = state.meta;
+  const oldYear = state.refYear;
+  try {
+    state.meta = { ...oldMeta, gameDate: '2026-07-01' };
+    state.refYear = 2026;
+    const rows = [
+      { ...player(1), expires: '2026-06-30' },
+      { ...player(2), expires: '2026-07-15' },
+      { ...player(3), expires: '2026-09-01' },
+      { ...player(4), expires: '2026-12-01' },
+      { ...player(5), expires: '2027-05-01' },
+      { ...player(6), expires: '' },
+      { ...player(7), expires: 'invalid' },
+    ];
+    assert.deepEqual(apply(rows, { contractExpiry: 'expired' }), [1]);
+    const typedRows = rows.map(row => ({ ...row, contractType: row.id === 2 ? 'non-contract' : null }));
+    assert.deepEqual(apply(typedRows, { contractTypes: ['expired'] }), [1]);
+    assert.deepEqual(apply(typedRows, { contractTypes: ['expired', 'non-contract'] }), [1, 2]);
+    assert.deepEqual(apply(typedRows, { contractTypes: ['expired', 'non-contract'], contractExpiry: 'exp6' }), [2]);
+    assert.deepEqual(apply(rows, { contractExpiry: 'exp1' }), [2]);
+    assert.deepEqual(apply(rows, { contractExpiry: 'exp3' }), [2, 3]);
+    assert.deepEqual(apply(rows, { contractExpiry: 'exp6' }), [2, 3, 4]);
+    assert.deepEqual(apply(rows, { contractExpiry: 'exp12' }), [2, 3, 4, 5]);
+    assert.deepEqual(apply(rows, { contract: 'exp6' }), [2, 3, 4]);
+    assert.equal(apply(rows, {}).length, 7);
+  } finally {
+    state.meta = oldMeta;
+    state.refYear = oldYear;
+  }
+});
 
 test('UK and Ireland and overseas territories combine by union across nationalities', () => {
   const rows = [{ natId: 765 }, { nat: ['Republic of Ireland'] }, { natIds: [390, 214394] },

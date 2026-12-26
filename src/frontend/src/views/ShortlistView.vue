@@ -67,7 +67,8 @@ const columns = computed<Column[]>(() => [
   },
   {
     key: 'metapa',
-    label: 'Meta PA',
+    label: 'PA Meta',
+    title: () => 'Meta calculated from projected attributes using the formula selected in Settings',
     width: 68,
     align: 'right',
     format: (_v, row) => {

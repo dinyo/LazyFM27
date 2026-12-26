@@ -34,6 +34,18 @@ const genderOptions = [
   { value: 'men', label: 'Men only' },
   { value: 'women', label: 'Women only' },
 ];
+const nameSort = computed({
+  get: () => state.nameSort,
+  set: (value: string) => {
+    state.nameSort = value === 'last' ? 'last' : 'first';
+    persist('fm27ms_name_sort', state.nameSort);
+    applyFilters();
+  },
+});
+const nameSortOptions = [
+  { value: 'first', label: 'First name' },
+  { value: 'last', label: 'Last name (FM-style)' },
+];
 
 const DB: Record<string, string> = { men: 'Men', women: 'Women', both: 'Both' };
 const wailsHost = window.api?.host === 'wails';
@@ -187,6 +199,10 @@ async function useDump(row: LocalDump) {
             <UiSelect v-model="genderPreference" :options="genderOptions" aria-label="Gender preference" class="w-32" />
           </label>
           <label class="flex items-center justify-between gap-3 text-xs text-slate-300">
+            <span>Name sorting<span class="mt-1 block text-[10px] text-slate-500">Last name uses the final word of the full name.</span></span>
+            <UiSelect v-model="nameSort" :options="nameSortOptions" aria-label="Name sorting" class="w-44" />
+          </label>
+          <label class="flex items-center justify-between gap-3 text-xs text-slate-300">
              Font size
              <span class="flex items-center gap-1">
                 <UiInput
@@ -235,7 +251,7 @@ async function useDump(row: LocalDump) {
           </label>
         <template v-if="wailsHost">
           <p class="break-all text-xs text-slate-400">{{ dataDir }}</p>
-          <p class="text-xs text-slate-400">Each scan keeps the previous snapshot. Delete older scans here to free up space.</p>
+          <p class="text-xs text-slate-400">One active career snapshot. Scanning another career replaces it; keep a copy from Open folder first if you need it later.</p>
           <div v-if="dumps.length" class="max-h-64 divide-y divide-slate-700 overflow-y-auto">
             <div v-for="row in dumps" :key="row.stamp" class="flex items-center gap-3 py-3 text-xs">
               <div class="min-w-0 flex-1">
@@ -253,6 +269,15 @@ async function useDump(row: LocalDump) {
           <p v-if="dataError" role="alert" class="text-xs text-rose-300">{{ dataError }}</p>
         </template>
         <p v-else class="text-xs text-slate-500">{{ dbNote || 'Choose which database the next scan reads from the game.' }}</p>
+      </section>
+
+      <section class="space-y-3 rounded-xl border border-slate-700/60 bg-slate-800/30 p-4">
+        <h3 class="text-xs font-bold uppercase tracking-wider text-slate-400">Growth tracking</h3>
+        <p class="text-xs text-slate-300">Save file: <span class="font-semibold text-emerald-300">{{ state.meta.saveName || 'Not captured yet' }}</span></p>
+        <p class="text-xs leading-relaxed text-slate-400">
+          Growth history is separated automatically by the active save filename. Only player history points are kept; each scan still replaces the single active dump.
+          If it is not shown after a scan, load your career in FM and scan again. Until then, history falls back to the manager name.
+        </p>
       </section>
 
       <section class="rounded-xl border border-slate-700/60 bg-slate-800/30 p-4">

@@ -77,6 +77,8 @@ internal sealed class MemoryLayout
     public uint CON_SQUAD_NUMBER { get; private set; } = 0x5D; // byte
     public uint CON_STATUS_FLAGS { get; private set; } = 0x57; // byte bitfield (transfer status)
     //   bit0 = Listed, bit3 = Listed by Request, bit4 = Not for Sale, bit5 = Set for Release
+    // FM 27.2.1 Csts getter/setter: FULL_CONTRACT +0xC3, not +0x57 transfer flags.
+    public uint CON_EMPLOYMENT_TYPE { get; private set; } = 0xC3;
     public uint CON_CLAUSES { get; private set; } = 0x68;      // vector of 8-byte contract clauses
 
     // --- Nation ---

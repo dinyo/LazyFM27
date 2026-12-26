@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using FM.UI;
 
 namespace FM27MetaScout.ReaderApp;
 
@@ -15,6 +16,7 @@ internal static class SnapshotCapture
     internal static int ClubCount;
     internal static string MyClub;       // club of the human manager
     internal static string ManagerName;  // name of the human manager
+    internal static string SaveName;     // filename of the active FM career save
     internal static int MyClubRep;       // reputation of your club (~0..10000)
     internal static int? MyClubGender;
     // All human managers (network/multiplayer save): the app then lets the user choose.
@@ -58,6 +60,8 @@ internal static class SnapshotCapture
     // buffer and collections without locks; the results are merged at the end.
     private sealed class ScanLocal
     {
+        public readonly byte[] Contract = new byte[(int)F.CON_EMPLOYMENT_TYPE + 1];
+        public readonly byte[] Player = new byte[0x268];
         public readonly Dictionary<uint, PersonRecord> Players = new();
         public readonly Dictionary<uint, PersonRecord> Staff = new();
         public readonly Dictionary<int, int> OffsetHist = new();
@@ -230,7 +234,7 @@ internal static class SnapshotCapture
         // the badge, "My club" filter and history must not silently carry over from
         // the previous career.
         GameDate = null;   // do not let a previous dump/save date carry over into AgeFrom
-        MyClub = null; ManagerName = null; MyClubRep = 0; MyClubGender = null; HumanManagers = new();
+        MyClub = null; ManagerName = null; SaveName = ActiveSaveName(); MyClubRep = 0; MyClubGender = null; HumanManagers = new();
         GameYear = 0; ClubCount = 0; LinkedViaSquad = 0; VtGp = 0;
         DiagMyTeam = 0; DateVotes = new(); AllOffHist = new();
         DiagStaffRaw = 0; DiagStaffAlsoPlayer = 0;
@@ -239,7 +243,13 @@ internal static class SnapshotCapture
         // Phase timing: where does the time go? Each Phase() logs the time since the last.
         PhaseLog = new List<string>();
         long tPrev = 0;
-        void Phase(string name) { long now = sw.ElapsedMilliseconds; PhaseLog.Add($"{name}: {now - tPrev} ms"); tPrev = now; }
+        void Phase(string name) {
+            long now = sw.ElapsedMilliseconds;
+            string timing = $"{name}: {now - tPrev} ms";
+            PhaseLog.Add(timing);
+            ScanLog.Info("Phase " + timing);
+            tPrev = now;
+        }
 
         // Memory state before the scan: drives the adaptive choices below and makes
         // field reports ("fails randomly") traceable to memory pressure or not.
@@ -310,7 +320,16 @@ internal static class SnapshotCapture
         SetPhase("Locating the player database", 0.06);
         var finder = new PersonTableFinder(mem, F);
         PersonTable signatureTable = null;
-        try { signatureTable = finder.Find(); }
+        try
+        {
+            if (PersonSignatureRva.HasValue)
+                signatureTable = finder.FindAt(PersonSignatureRva);
+        }
+        catch (System.Exception e)
+        {
+            ScanLog.Warn("Previous person-table signature unavailable: " + e.Message);
+        }
+        try { signatureTable ??= finder.Find(); }
         catch (System.Exception e)
         {
             ScanLog.Warn("Signature-based person-table discovery failed: " + e.Message);
@@ -930,6 +949,22 @@ internal static class SnapshotCapture
         return DumpResult.Done;
     }
 
+    private static string ActiveSaveName()
+    {
+        string tracked = SaveTracking.CurrentName;
+        if (!string.IsNullOrWhiteSpace(tracked)) return tracked;
+        try
+        {
+            string path = FileBrowserHandler.Instance?.LastSavePath;
+            if (!string.IsNullOrWhiteSpace(path) &&
+                string.Equals(Path.GetExtension(path), ".fm", StringComparison.OrdinalIgnoreCase))
+                return Path.GetFileName(path);
+            LazyFM27.Plugin.ReportSaveTracking($"scan fallback LastSavePath='{path}'");
+        }
+        catch { return null; }
+        return null;
+    }
+
     /// <summary>
     /// Classify one vtable-bearing person address and add it to a worker's collections.
     /// Shared by the signature path and the heap-vtable fallback so both feed the exact
@@ -977,7 +1012,7 @@ internal static class SnapshotCapture
             L.OffsetHist[cls.Hist] = L.OffsetHist.GetValueOrDefault(cls.Hist) + 1;
             if (!L.Players.ContainsKey(uid))
             {
-                L.Players[uid] = ReadPlayer(mem, PersonRecord, basePtr, db, uid, ca, pa);
+                L.Players[uid] = ReadPlayer(mem, PersonRecord, basePtr, db, uid, ca, pa, L.Contract, L.Player);
                 L.PersonToUid[p] = uid;
                 L.PersonToUid[basePtr] = uid;
                 L.PersonToUid[PersonRecord] = uid;
@@ -1017,8 +1052,13 @@ internal static class SnapshotCapture
     }
 
     // ---------- player ----------
-    private static PersonRecord ReadPlayer(ProcessMemory m, ulong PersonRecord, ulong pl, ulong db, uint uid, ushort ca, ushort pa)
+    private static PersonRecord ReadPlayer(ProcessMemory m, ulong PersonRecord, ulong pl, ulong db, uint uid, ushort ca, ushort pa, byte[] contract, byte[] player)
     {
+        bool buffered = m.ReadBlock(pl, player, player.Length);
+        byte Byte(uint off) => buffered && off < player.Length ? player[(int)off] : m.U8(pl + off);
+        ushort Word(uint off) => buffered && off + 2 <= player.Length ? BitConverter.ToUInt16(player, (int)off) : m.U16(pl + off);
+        uint Dword(uint off) => buffered && off + 4 <= player.Length ? BitConverter.ToUInt32(player, (int)off) : m.U32(pl + off);
+        int Attribute(int off) => System.Math.Clamp((Byte(F.PLAO_ATTRS + (uint)off) + 2) / 5, 0, 20);
         var e = new PersonRecord { Uid = uid, Ca = ca, Pa = pa, IsPlayer = true };
         e.Name = ReadName(m, PersonRecord);
         (e.BirthYear, e.BirthDoy) = DecodeFmDate(m.U32(PersonRecord + F.PERO_DOB));
@@ -1026,24 +1066,24 @@ internal static class SnapshotCapture
         e.Nat = ReadNation(m, PersonRecord);
         e.NatId = ReadNationId(m, PersonRecord);
         e.IsYouth = (m.U8(PersonRecord + F.PERO_YOUTH_FLAGS) & F.YOUTH_PLAYER_BIT) != 0;
-        e.Height = m.U16(pl + F.PLAO_HEIGHT);
+        e.Height = Word(F.PLAO_HEIGHT);
         if (e.Height is < 140 or > 220) e.Height = 0;
 
         // attributes (÷5)
         foreach (var (key, off) in MemoryLayout.PlayerAttrs)
-            e.Attrs[key] = Attr(m, pl + (ulong)F.PLAO_ATTRS + (ulong)off);
+            e.Attrs[key] = Attribute(off);
         foreach (var (key, off) in MemoryLayout.PlayerHiddenAttrs)
-            e.Attrs[key] = Attr(m, pl + (ulong)F.PLAO_ATTRS + (ulong)off);
+            e.Attrs[key] = Attribute(off);
 
-        int lf = Attr(m, pl + (ulong)F.PLAO_ATTRS + MemoryLayout.FOOT_LEFT);
-        int rf = Attr(m, pl + (ulong)F.PLAO_ATTRS + MemoryLayout.FOOT_RIGHT);
+        int lf = Attribute(MemoryLayout.FOOT_LEFT);
+        int rf = Attribute(MemoryLayout.FOOT_RIGHT);
         e.Foot = (rf >= 14 && lf >= 14) ? "Both" : (rf >= lf ? "Right" : "Left");
 
         // positions
         var pos = new List<(string k, int v)>();
         foreach (var (key, off) in MemoryLayout.Positions)
         {
-            int v = m.U8(pl + (ulong)F.PLAO_POSITIONS + (ulong)off);
+            int v = Byte(F.PLAO_POSITIONS + (uint)off);
             if (v >= 1) pos.Add((key, v));
         }
         // Keep the raw 1..20 proficiency values so the UI can apply an exact
@@ -1063,26 +1103,31 @@ internal static class SnapshotCapture
 
         // Market value: 0x234 is FM's real transfer value (verified by offset discovery
         // against in-game amounts); 0x238 is the asking price (usually not set).
-        e.Value = MoneyVal(m.U32(pl + F.PLAO_GUIDE_VALUE));   // 0x234
-        e.AskingPrice = Money(m.U32(pl + F.PLAO_TRANSFER_VALUE)); // 0x238
+        e.Value = MoneyVal(Dword(F.PLAO_GUIDE_VALUE));   // 0x234
+        e.AskingPrice = Money(Dword(F.PLAO_TRANSFER_VALUE)); // 0x238
         ulong con = m.Ptr(PersonRecord + F.PERO_FULL_CONTRACT);
         if (con != 0)
         {
-            e.Wage = Money(m.U32(con + F.CON_WEEKLY_WAGE));
-            e.Expires = FmDateIso(m.U32(con + F.CON_EXPIRY));
+            if (m.ReadBlock(con, contract, contract.Length))
+            {
+                e.Wage = Money(BitConverter.ToUInt32(contract, (int)F.CON_WEEKLY_WAGE));
+                uint expiry = BitConverter.ToUInt32(contract, (int)F.CON_EXPIRY);
+                e.Expires = FmDateIso(expiry);
+                e.ContractType = ContractTypes.Label(contract[(int)F.CON_EMPLOYMENT_TYPE]);
+                byte flags = contract[(int)F.CON_STATUS_FLAGS];
+                e.Listed = (flags & (1 << 0)) != 0 || (flags & (1 << 3)) != 0; // Listed / by request
+                // Bit 1 = loan-list candidate (besides 0=Listed, 3=by request, 4=NFS, 5=Release).
+                // Not yet verified in-game; diagnostics.txt shows a bit histogram and a
+                // sample so the pin can be confirmed with one real dump.
+                e.LoanListed = (flags & (1 << 1)) != 0;
+                e.StatusFlags = flags;
+                e.NotForSale = (flags & (1 << 4)) != 0;
+                e.SetForRelease = (flags & (1 << 5)) != 0;
+            }
             e.MinimumFeeReleaseClause = MinimumFeeReleaseClause(m, con);
-            byte flags = m.U8(con + F.CON_STATUS_FLAGS);
-            e.Listed = (flags & (1 << 0)) != 0 || (flags & (1 << 3)) != 0; // Listed / by request
-            // Bit 1 = loan-list candidate (besides 0=Listed, 3=by request, 4=NFS, 5=Release).
-            // Not yet verified in-game; diagnostics.txt shows a bit histogram and a
-            // sample so the pin can be confirmed with one real dump.
-            e.LoanListed = (flags & (1 << 1)) != 0;
-            e.StatusFlags = flags;
-            e.NotForSale = (flags & (1 << 4)) != 0;
-            e.SetForRelease = (flags & (1 << 5)) != 0;
         }
-        e.CurRep = m.U16(pl + F.PLAO_CUR_REP);
-        e.WorldRep = m.U16(pl + F.PLAO_WORLD_REP);
+        e.CurRep = Word(F.PLAO_CUR_REP);
+        e.WorldRep = Word(F.PLAO_WORLD_REP);
         e.Ambition = ClampAttr(m.U8(PersonRecord + F.PERO_AMBITION));
         e.Loyalty = ClampAttr(m.U8(PersonRecord + F.PERO_LOYALTY));
         e.Professionalism = ClampAttr(m.U8(PersonRecord + F.PERO_PROFESSIONALISM));
@@ -1718,6 +1763,7 @@ internal static class SnapshotCapture
         j.Prop("supportedVersion", F.SupportedVersion);
         j.Prop("versionOk", VersionOk);
         j.Prop("manager", ManagerName);
+        if (!string.IsNullOrWhiteSpace(SaveName)) j.Prop("saveName", SaveName);
         j.Prop("myClub", MyClub);
         j.Prop("myClubRep", MyClubRep);
         if (MyClubGender.HasValue) j.Prop("myClubGender", MyClubGender.Value);
@@ -1815,6 +1861,7 @@ internal static class SnapshotCapture
         j.Prop("pa", p.Pa);
         Money(j, "wage", p.Wage);
         j.Prop("expires", p.Expires);
+        if (p.ContractType != null) j.Prop("contractType", p.ContractType);
         if (isPlayer)
         {
             j.Prop("pos", string.Join(", ", p.PosArr));
@@ -2063,6 +2110,7 @@ internal sealed class PersonRecord
     public long MinimumFeeReleaseClause = -1;
     public long Wage;
     public string Expires;
+    public string ContractType;
     public bool Listed;
     public bool LoanListed;
     public string TransferTo;     // agreement with this club, not yet executed

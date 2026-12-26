@@ -132,7 +132,33 @@ func (a *App) CalculateSquadAnalysis(request object) (object, error) {
 	for _, player := range filtered {
 		filteredIDs = append(filteredIDs, player["id"])
 	}
+	lineups := object{}
+	if rawFormation, ok := request["formation"]; ok {
+		formation, err := parseDomainFormation(asSlice(rawFormation))
+		if err != nil {
+			return nil, err
+		}
+		scores := indexDomainScores(filtered, "meta")
+		primary, err := calculateDomainLineup(filtered, formation, scores, threshold)
+		if err != nil {
+			return nil, err
+		}
+		assigned := assignedDomainPlayers(primary)
+		remaining := make([]object, 0, len(filtered))
+		for _, player := range filtered {
+			if !assigned[idKey(player["id"])] {
+				remaining = append(remaining, player)
+			}
+		}
+		backup, err := calculateDomainLineup(remaining, formation, scores, threshold)
+		if err != nil {
+			return nil, err
+		}
+		lineups["primary"] = primary
+		lineups["backup"] = backup
+	}
 	return object{
+		"lineups": lineups,
 		"summary": object{
 			"size": len(filtered),
 			"ca":   domainMetricStats(caValues),

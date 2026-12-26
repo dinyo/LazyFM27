@@ -5,8 +5,11 @@ import ClubFilterSidebar from '../components/ClubFilterSidebar.vue';
 import DataTable from '../components/DataTable.vue';
 import type { Column } from '../components/DataTable.vue';
 import { state } from '../stores/state';
+import UiButton from '../components/ui/UiButton.vue';
+import { metaRevision, metaScore, metaPaScore } from '../lib/models';
 import {
   clubColumns, clubKey, clubMoneyText, clubNation, filterClubs,
+  calculateClubBestXi, indexPlayersByClub, squadForClub, metricStats,
   type Club, type ClubColumn, type ClubFilters, type ClubRange,
 } from '../lib/analysis';
 
@@ -20,7 +23,9 @@ const filters = reactive<ClubFilters>({
 });
 const useGoClubFilter = computed(() => {
   state.dataReady;
-  return window.api?.host === 'wails';
+  return window.api?.host === 'wails' && !metaKeys.has(clubSortKey.value) &&
+    !Object.entries(filters.ranges).some(([key, range]) =>
+      metaKeys.has(key) && range && (range.min !== '' || range.max !== ''));
 });
 const goClubOrder = ref<string[] | null>(null);
 const goClubFacets = ref<Record<string, any> | null>(null);
@@ -35,10 +40,68 @@ function changeClubSort(key: string, direction: 1 | -1): void {
   clubSortDirection.value = direction;
 }
 
-const allColumns = clubColumns();
+const metaKeys = new Set(['bestXi', 'avgMeta', 'avgPaMeta']);
+type ClubMeta = { bestXi: number | null; avgMeta: number | null; avgPaMeta: number | null };
+const calculated = ref(new Map<string, ClubMeta>());
+const selectedIds = ref(new Set<number>());
+const calculating = ref(false);
+const calculationNote = ref('');
+const playerIndex = computed(() => indexPlayersByClub(toRaw(state.players)));
+const allColumns: ClubColumn[] = [
+  ...clubColumns(),
+  ...[
+    ['bestXi', 'Best XI Meta'],
+    ['avgMeta', 'Avg Meta'],
+    ['avgPaMeta', 'Avg PA Meta'],
+  ].map(([key, label]) => ({
+    key, label, num: true,
+    get: (club: Club) => calculated.value.get(clubKey(club))?.[key as keyof ClubMeta] ?? null,
+  })),
+];
+
+watch(
+  () => [state.dumpStamp, state.players, metaRevision, state.profThreshold],
+  () => {
+    calculated.value = new Map();
+    calculationNote.value = '';
+  },
+  { flush: 'sync' },
+);
+
+async function calculateSelected(): Promise<void> {
+  const targets = clubs.value.filter((club) => selectedIds.value.has(Number(club.id)));
+  if (!targets.length || calculating.value) return;
+  calculating.value = true;
+  calculationNote.value = '';
+  const source = calculated.value;
+  try {
+    // Let the button repaint before running the on-demand lineup solver.
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    const results = new Map(source);
+    for (const club of targets) {
+      if (calculated.value !== source) return;
+      const squad = squadForClub(club, playerIndex.value);
+      const best = squad.length ? calculateClubBestXi(club, playerIndex.value, state.profThreshold) : null;
+      results.set(clubKey(club), {
+        bestXi: best?.filled === 11 ? best.average : null,
+        avgMeta: metricStats(squad, (player) => metaScore(player))?.average ?? null,
+        avgPaMeta: metricStats(squad, (player) => metaPaScore(player))?.average ?? null,
+      });
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    }
+    if (calculated.value !== source) return;
+    calculated.value = results;
+    calculationNote.value = `${targets.length} club(s) calculated. Missing player data or an incomplete XI remains blank.`;
+  } catch (error) {
+    calculationNote.value = `Could not calculate Meta: ${String(error)}`;
+  } finally {
+    calculating.value = false;
+  }
+}
 const clubValueCache = new WeakMap<object, Map<string, unknown>>();
 
 function valueOf(club: Club, column: ClubColumn): unknown {
+  if (metaKeys.has(column.key)) return column.get(club);
   let values = clubValueCache.get(club);
   if (!values) {
     values = new Map<string, unknown>();
@@ -153,13 +216,16 @@ const columns = computed(() =>
   allColumns.filter((column) =>
     column.key === 'name' ||
     column.key === 'nation' ||
+    metaKeys.has(column.key) ||
     clubs.value.some((club) => {
       const value = valueOf(club, column);
       return value != null && value !== '';
     }),
   ),
 );
-const tableColumns = computed<Column[]>(() => columns.value.map((column) => ({
+const tableColumns = computed<Column[]>(() => {
+  calculated.value;
+  return columns.value.map((column) => ({
   key: column.key,
   label: column.label,
   width: column.key === 'name' ? 190 : 130,
@@ -167,7 +233,8 @@ const tableColumns = computed<Column[]>(() => columns.value.map((column) => ({
   align: column.num || column.money ? 'right' : 'left',
   sortValue: (club: Club) => valueOf(club, column),
   format: (_value: unknown, club: Club) => cell(club, column),
-})));
+  }));
+});
 const activeRanges = computed(() => {
   const ranges: Array<{ column: ClubColumn; range: ClubRange }> = [];
   for (const [key, range] of Object.entries(filters.ranges)) {
@@ -248,7 +315,12 @@ function cell(club: Club, column: ClubColumn): string {
           <div>
           <h1 class="text-lg font-semibold text-slate-100">Clubs</h1>
           <p class="text-xs text-slate-400">Club overview. Use the filters on the left to find a club quickly.</p>
+          <p class="mt-1 text-xs text-slate-500">Select clubs (Ctrl/Shift for multiple), then calculate. Averages use all loaded players currently at the club; Best XI requires 11 eligible players.</p>
+          <p v-if="calculationNote" class="mt-1 text-xs text-slate-400" role="status">{{ calculationNote }}</p>
         </div>
+        <UiButton :disabled="!selectedIds.size || calculating" @click="calculateSelected">
+          {{ calculating ? 'Calculating…' : `Calculate Meta (${selectedIds.size})` }}
+        </UiButton>
       </header>
 
       <div class="min-h-0 flex-1">
@@ -256,6 +328,8 @@ function cell(club: Club, column: ClubColumn): string {
           :columns="tableColumns"
           :rows="visible"
           storage-key="clubs"
+          selectable
+          v-model:selected-ids="selectedIds"
           :external-order="goClubOrderActive"
           @sort-change="changeClubSort"
         />

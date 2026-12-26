@@ -6,6 +6,7 @@ import UiIcon from './ui/UiIcon.vue';
 // syncs its local inputs from there, so no direct sidebar coupling is needed.
 import { computed } from 'vue';
 import { nationOptions } from '../lib/nationGroups';
+import { CONTRACT_TYPE_OPTIONS } from '../lib/contractTypes';
 import { applyFilters, resetFilters, state } from '../stores/state';
 
 interface Chip {
@@ -99,7 +100,7 @@ const chips = computed<Chip[]>(() => {
     f.metaMin = null;
     f.metaMax = null;
   }));
-  push(range('metaPa', 'Meta PA', { min: f.metaPaMin, max: f.metaPaMax }, null, null, () => {
+  push(range('metaPa', 'PA Meta', { min: f.metaPaMin, max: f.metaPaMax }, null, null, () => {
     f.metaPaMin = null;
     f.metaPaMax = null;
   }));
@@ -161,18 +162,38 @@ const chips = computed<Chip[]>(() => {
     });
   }
 
-  if (f.contract) {
-    const label =
-      f.contract === 'free'
-        ? 'Free agent'
-        : f.contract === 'exp6'
-          ? 'Contract ≤ 6 months'
-          : 'Contract ≤ 12 months';
+  const selected = CONTRACT_TYPE_OPTIONS.filter(option => f.contractTypes?.includes(option.value));
+  if (selected.length) {
+    out.push({
+      key: 'contractTypes',
+      label: selected.map(option => option.label).join(' OR '),
+      clear: () => { f.contractTypes = []; },
+    });
+  }
+  if (f.contract === 'free') {
     out.push({
       key: 'contract',
-      label,
+      label: 'Free agent',
       clear: () => {
         f.contract = '';
+      },
+    });
+  }
+  const expiry = f.contractExpiry || (f.contract?.startsWith('exp') ? f.contract : '');
+  const expiryLabels: Record<string, string> = {
+    expired: 'Contract expired',
+    exp1: 'Contract ≤ 1 month',
+    exp3: 'Contract ≤ 3 months',
+    exp6: 'Contract ≤ 6 months',
+    exp12: 'Contract ≤ 12 months',
+  };
+  if (expiryLabels[expiry]) {
+    out.push({
+      key: 'contractExpiry',
+      label: expiryLabels[expiry],
+      clear: () => {
+        f.contractExpiry = '';
+        if (f.contract?.startsWith('exp')) f.contract = '';
       },
     });
   }

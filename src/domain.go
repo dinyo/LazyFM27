@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	fastjson "github.com/goccy/go-json"
 )
 
 //go:embed domain_data.json
@@ -29,22 +31,6 @@ var playerPositionOrder = []string{
 	"GK", "DR", "DC", "DL", "WBR", "WBL", "DM", "MR", "MC", "ML", "AMR", "AMC", "AML", "ST",
 }
 
-var projectionGroupByPosition = map[string]string{
-	"GK": "GK", "SW": "DC", "DC": "DC", "DL": "FB", "DR": "FB",
-	"WBL": "FB", "WBR": "FB", "DM": "DM", "MC": "MC",
-	"ML": "W", "MR": "W", "AML": "W", "AMR": "W", "AMC": "AMC", "ST": "ST",
-}
-
-var physicalProjectionAttrs = map[string]bool{
-	"Acceleration": true, "Agility": true, "Balance": true, "JumpingReach": true,
-	"NaturalFitness": true, "Pace": true, "Stamina": true, "Strength": true,
-}
-
-var hiddenProjectionAttrs = map[string]bool{
-	"Consistency": true, "ImportantMatches": true, "Versatility": true,
-	"InjuryProneness": true, "Dirtiness": true,
-}
-
 type metaSegment struct {
 	from  float64
 	to    float64
@@ -52,6 +38,7 @@ type metaSegment struct {
 }
 
 type metaPreset struct {
+	legacyProjection bool
 	ignoreZero       bool
 	baseline         float64
 	profBaseline     float64
@@ -59,7 +46,6 @@ type metaPreset struct {
 	profCoefficients map[string][]metaSegment
 	synergies        map[string][]map[string]any
 	playerFields     map[string]string
-	scoreAttributes  map[string]map[string]bool
 }
 
 type domainRole struct {
@@ -70,12 +56,11 @@ type domainRole struct {
 }
 
 type domainConstants struct {
-	Roles          []domainRole                    `json:"roles"`
-	RoleLabels     map[string]string               `json:"roleLabels"`
-	Projection     map[string]map[string][]float64 `json:"projection"`
-	Nations        map[string][]any                `json:"nations"`
-	Formations     map[string][]domainSlot         `json:"formations"`
-	FormationOrder []string                        `json:"formationOrder"`
+	Roles          []domainRole            `json:"roles"`
+	RoleLabels     map[string]string       `json:"roleLabels"`
+	Nations        map[string][]any        `json:"nations"`
+	Formations     map[string][]domainSlot `json:"formations"`
+	FormationOrder []string                `json:"formationOrder"`
 }
 
 var (
@@ -175,7 +160,7 @@ func (a *App) loadSnapshot(data object) ([]byte, error) {
 		return nil, err
 	}
 	var dump object
-	if err := json.Unmarshal(raw, &dump); err != nil {
+	if err := fastjson.Unmarshal(raw, &dump); err != nil {
 		return nil, errors.New("the saved snapshot is not valid JSON")
 	}
 	if dump["complete"] != true {
@@ -194,9 +179,9 @@ func (a *App) loadSnapshot(data object) ([]byte, error) {
 			dump[key] = []any{}
 		}
 	}
+	players := asRows(dump["players"])
 	if preset != nil {
 		enrichment := newDomainEnrichmentContext(meta)
-		players := asRows(dump["players"])
 		staffRows := asRows(dump["staff"])
 		enrichment.cacheExpirations(players, staffRows)
 		enrichDomainRows(players, func(player object) {
@@ -216,8 +201,8 @@ func (a *App) loadSnapshot(data object) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	playersByID := make(map[string]object)
-	for _, player := range asRows(dump["players"]) {
+	playersByID := make(map[string]object, len(players))
+	for _, player := range players {
 		playersByID[idKey(player["id"])] = player
 	}
 	a.mu.Lock()
@@ -638,7 +623,7 @@ func enrichPlayerWithContext(player object, preset *metaPreset, context domainEn
 	metaGroup := map[string]string{}
 	metaPaByPosition := map[string]float64{}
 	positions := playerPositions(player)
-	projection := projectPlayerAttrsForScoring(player, age, positions, preset)
+	projection := preset.projectAttributes(player, age, positions)
 	attrs := asObject(player["attrs"])
 	type groupScores struct {
 		base, projected float64
@@ -729,7 +714,7 @@ func enrichPlayerWithContext(player object, preset *metaPreset, context domainEn
 func populatePlayerDetails(player object, preset *metaPreset, domain object) {
 	age := domain["age"]
 	positions := playerPositions(player)
-	projection := projectPlayerAttrsForPositions(player, age, positions)
+	projection := preset.projectAttributes(player, age, positions)
 	roles, bestRoles := scorePlayerRoles(player)
 	rawScores := object{}
 	rows := []any{}
@@ -790,6 +775,28 @@ func populatePlayerDetails(player object, preset *metaPreset, domain object) {
 	domain["synergyByGroup"] = synergyByGroup
 }
 
+func synergyPoints(synergy object, first, second float64) float64 {
+	from, ok := domainNumber(synergy["from"])
+	if !ok {
+		from = 12
+	}
+	to, ok := domainNumber(synergy["to"])
+	if !ok {
+		to = 16
+	}
+	points := asFloat(synergy["points"])
+	if to <= from || points <= 0 {
+		return 0
+	}
+	a := clamp((first-from)/(to-from), 0, 1)
+	b := clamp((second-from)/(to-from), 0, 1)
+	progress := math.Min(a, b)
+	if synergy["blendProduct"] == true {
+		progress = (progress + a*b) / 2
+	}
+	return points * progress
+}
+
 func synergyContribution(player, attrs object, preset *metaPreset, group string) float64 {
 	total := 0.0
 	for _, synergy := range preset.synergies[group] {
@@ -814,18 +821,7 @@ func synergyContribution(player, attrs object, preset *metaPreset, group string)
 		if !ok1 || !ok2 {
 			continue
 		}
-		from, ok := domainNumber(synergy["from"])
-		if !ok {
-			from = 12
-		}
-		to, ok := domainNumber(synergy["to"])
-		if !ok {
-			to = 16
-		}
-		points, _ := domainNumber(synergy["points"])
-		if to > from && points > 0 {
-			total += points * math.Min(clamp((first-from)/(to-from), 0, 1), clamp((second-from)/(to-from), 0, 1))
-		}
+		total += synergyPoints(synergy, first, second)
 	}
 	return total
 }
@@ -1000,13 +996,13 @@ func compileMetaPreset(data object) (*metaPreset, error) {
 		profRange = 5
 	}
 	result := &metaPreset{
-		ignoreZero: data["ignore_zero_attributes"] == true,
-		baseline: baseline, profBaseline: profBaseline,
+		legacyProjection: data["projection_mode"] == "legacy",
+		ignoreZero:       data["ignore_zero_attributes"] == true,
+		baseline:         baseline, profBaseline: profBaseline,
 		coefficients:     map[string]map[string][]metaSegment{},
 		profCoefficients: map[string][]metaSegment{},
 		synergies:        map[string][]map[string]any{},
 		playerFields:     map[string]string{},
-		scoreAttributes:  map[string]map[string]bool{},
 	}
 	for key, value := range asObject(data["player_fields"]) {
 		result.playerFields[key] = stringValue(value)
@@ -1058,24 +1054,6 @@ func compileMetaPreset(data object) (*metaPreset, error) {
 			}
 		}
 		result.synergies[group] = synergyList
-		scoreAttributes := map[string]bool{}
-		for attr := range compiled {
-			_, isPlayerField := result.playerFields[attr]
-			if attr != "Pressure" && !isPlayerField {
-				scoreAttributes[attr] = true
-			}
-		}
-		for _, synergy := range synergyList {
-			for _, value := range asSlice(synergy["attributes"]) {
-				attr := stringValue(value)
-				_, isPlayerField := result.playerFields[attr]
-				if attr != "" && attr != "Pressure" && !isPlayerField {
-					scoreAttributes[attr] = true
-				}
-			}
-		}
-		result.scoreAttributes[group] = scoreAttributes
-
 		segments := asSlice(profTest["segments"])
 		if custom := asSlice(asObject(profTest["by_group"])[group]); len(custom) > 0 {
 			segments = custom
@@ -1158,23 +1136,9 @@ func calculateGroupScore(player object, attrs object, preset *metaPreset, group,
 		if !ok1 || !ok2 {
 			continue
 		}
-		from, ok := domainNumber(synergy["from"])
-		if !ok {
-			from = 12
-		}
-		to, ok := domainNumber(synergy["to"])
-		if !ok {
-			to = 16
-		}
-		points, _ := domainNumber(synergy["points"])
-		if to > from && points > 0 {
-			progress1 := clamp((first-from)/(to-from), 0, 1)
-			progress2 := clamp((second-from)/(to-from), 0, 1)
-			sum += points * math.Min(progress1, progress2)
-			if progress1 > 0 && progress2 > 0 {
-				hasAny = true
-			}
-		}
+		bonus := synergyPoints(synergy, first, second)
+		sum += bonus
+		hasAny = hasAny || bonus > 0
 	}
 	if !hasAny {
 		return 0, false
@@ -1393,112 +1357,6 @@ func anyNationality(player object, matches func(any) bool) bool {
 		}
 	}
 	return false
-}
-
-func projectPlayerAttrs(player object, ageValue any) object {
-	return projectPlayerAttrsForPositions(player, ageValue, playerPositions(player))
-}
-
-func projectPlayerAttrsForPositions(player object, ageValue any, positions []string) object {
-	return projectPlayerAttrsForScoring(player, ageValue, positions, nil)
-}
-
-func projectPlayerAttrsForScoring(player object, ageValue any, positions []string, preset *metaPreset) object {
-	ca, hasCA := domainNumber(player["ca"])
-	pa, hasPA := domainNumber(player["pa"])
-	attrs := asObject(player["attrs"])
-	if !hasCA || !hasPA || pa <= ca || len(attrs) == 0 {
-		return nil
-	}
-	constants, err := loadDomainConstants()
-	if err != nil {
-		return nil
-	}
-	groups := []string{}
-	seen := map[string]bool{}
-	for _, position := range positions {
-		group := projectionGroupByPosition[position]
-		if group != "" && constants.Projection[group] != nil && !seen[group] {
-			groups = append(groups, group)
-			seen[group] = true
-		}
-	}
-	if len(groups) == 0 {
-		groups = []string{"ALL"}
-	}
-	var age *float64
-	if ageNumber, ok := domainNumber(ageValue); ok {
-		age = &ageNumber
-	}
-	physicalFactor := 1.0
-	if age != nil {
-		switch {
-		case *age <= 23:
-			physicalFactor = 1
-		case *age <= 26:
-			physicalFactor = 0.55
-		case *age <= 29:
-			physicalFactor = 0.3
-		case *age <= 32:
-			physicalFactor = 0.12
-		case *age > 32:
-			physicalFactor = 0.05
-		}
-	}
-	out := object{}
-	for attr, rawValue := range attrs {
-		if preset != nil && !isScoredPlayerAttribute(attr, positions, preset) {
-			continue
-		}
-		value, ok := domainNumber(rawValue)
-		if !ok || hiddenProjectionAttrs[attr] {
-			continue
-		}
-		delta, count := 0.0, 0
-		for _, group := range groups {
-			profile := constants.Projection[group][attr]
-			if len(profile) != 4 {
-				continue
-			}
-			delta += math.Max(0, normalizeProjection(profile, pa)-normalizeProjection(profile, ca))
-			count++
-		}
-		if count > 0 {
-			delta /= float64(count)
-		} else {
-			delta = 0
-		}
-		if physicalProjectionAttrs[attr] {
-			delta *= physicalFactor
-		}
-		out[attr] = math.Min(20, math.Floor(value+delta+0.5))
-	}
-	return out
-}
-
-func isScoredPlayerAttribute(attr string, positions []string, preset *metaPreset) bool {
-	for _, position := range positions {
-		if preset.scoreAttributes[preset.positionGroup(position)][attr] {
-			return true
-		}
-	}
-	return false
-}
-
-func normalizeProjection(profile []float64, ca float64) float64 {
-	anchors := []float64{80, 110, 140, 170}
-	if ca <= anchors[0] {
-		return profile[0] - (anchors[0]-ca)*(profile[1]-profile[0])/30
-	}
-	if ca >= anchors[3] {
-		return profile[3] + (ca-anchors[3])*(profile[3]-profile[2])/30
-	}
-	for i := 1; i < len(anchors); i++ {
-		if ca <= anchors[i] {
-			return profile[i-1] + (profile[i]-profile[i-1])*(ca-anchors[i-1])/30
-		}
-	}
-	return profile[3]
 }
 
 func scorePlayerRoles(player object) (map[string]float64, []any) {

@@ -2,7 +2,7 @@
 import UiFileInput from '../ui/UiFileInput.vue';
 import UiButton from '../ui/UiButton.vue';
 import { ref } from 'vue';
-import { applyPreset, activeKey, activePreset, builtIns, presetBusy, presetError, loadBuiltIn, resetBuiltIn, type PresetData } from '../../lib/presets';
+import { applyPreset, activeKey, activePreset, builtIns, presetBusy, presetError, loadBuiltIn, changeProjection, projectionMode, type PresetData } from '../../lib/presets';
 import WeightEditor from './WeightEditor.vue';
 
 const editorOpen = ref(false);
@@ -29,7 +29,7 @@ async function onFile(e: Event) {
     <div class="flex items-center justify-between gap-3">
       <h3 class="text-xs font-bold uppercase tracking-wider text-slate-400">Meta preset</h3>
       <span class="rounded-full border border-sky-500/40 bg-sky-500/10 px-2 py-0.5 text-xs text-sky-300">
-        {{ builtIns.find((b) => b.key === activeKey)?.label ?? activePreset.name }}
+        {{ activeKey === 'custom' ? `Custom: ${activePreset.name}` : activePreset.name }}
       </span>
     </div>
 
@@ -46,13 +46,7 @@ async function onFile(e: Event) {
               :class="activeKey === b.key ? 'border-sky-500/60 text-sky-300' : ''"
               @click="loadBuiltIn(b.key)"
             >
-              Load
-            </UiButton>
-            <UiButton
-              class="rounded border border-slate-700 px-2 py-1 text-xs text-slate-500 hover:border-slate-500 hover:text-slate-300"
-              @click="resetBuiltIn(b.key)"
-            >
-              Reset
+              {{ activeKey === 'custom' ? 'Restore Match Lab' : 'Reload' }}
             </UiButton>
           </div>
         </div>
@@ -74,6 +68,17 @@ async function onFile(e: Event) {
     <p v-if="presetBusy" role="status" class="text-xs text-sky-300">Updating player scores…</p>
     <p v-if="error || presetError" role="alert" class="text-xs text-rose-300">{{ error || presetError }}</p>
 
+    <fieldset class="space-y-2 border-t border-slate-700 pt-3 text-xs">
+      <legend class="pr-2 font-semibold text-slate-200">PA Meta &amp; attribute projection</legend>
+      <label class="flex cursor-pointer items-start gap-2">
+        <input type="radio" name="projection" class="accent-emerald-400" :checked="projectionMode === 'new'" @click.prevent="changeProjection('new')" />
+        <span>New (default)<span class="block text-slate-400">Conservative yearly growth using age, position, personality and remaining potential. Rounds attributes down: 17.8 → 17.</span></span>
+      </label>
+      <label class="flex cursor-pointer items-start gap-2">
+        <input type="radio" name="projection" class="accent-emerald-400" :checked="projectionMode === 'legacy'" @click.prevent="changeProjection('legacy')" />
+        <span>Legacy<span class="block text-slate-400">Uses CA and PA attribute profiles. Rounds to the nearest whole number.</span></span>
+      </label>
+    </fieldset>
     <WeightEditor v-model:open="editorOpen" />
   </fieldset>
 </template>

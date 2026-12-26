@@ -17,7 +17,7 @@ const nav = [
   { mode: 'shortlist', label: 'Shortlist', icon: 'star' },
   { mode: 'myplayer', label: 'My Player', icon: 'user' },
   { mode: 'analysis', label: 'Analysis', icon: 'chart-dots-3' },
-  { mode: 'bestxi', label: 'Best XI', icon: 'trophy' },
+  { mode: 'bestxi', label: 'Tactic', icon: 'trophy' },
   { mode: 'staff', label: 'Staff', icon: 'briefcase' },
   { mode: 'clubs', label: 'Clubs', icon: 'building-stadium' },
   { mode: 'settings', label: 'Settings', icon: 'settings' },
@@ -86,8 +86,11 @@ async function installDLL() {
 let timer: ReturnType<typeof setInterval>;
 let progressTimer: ReturnType<typeof setInterval> | undefined;
 let revision = 0;
+let setupChecking = false;
+let startupSnapshotStarted = false;
 async function checkSetup(action?: () => Promise<string | null>) {
-  if (configuring.value) return;
+  if (configuring.value || (!action && setupChecking)) return;
+  setupChecking = true;
   const request = ++revision;
   if (action) {
     configuring.value = true;
@@ -102,6 +105,7 @@ async function checkSetup(action?: () => Promise<string | null>) {
       if (unlocked) {
         setupError.value = '';
         await router.replace({ name: 'holiday' });
+        await loadStartupSnapshot();
       }
     }
   } catch (e) {
@@ -110,7 +114,22 @@ async function checkSetup(action?: () => Promise<string | null>) {
       setupError.value = String(e);
     }
   } finally {
+    setupChecking = false;
     if (action) configuring.value = false;
+  }
+}
+
+async function loadStartupSnapshot() {
+  if (startupSnapshotStarted || !ready.value) return;
+  startupSnapshotStarted = true;
+  await refreshStatus();
+  if (status.value?.hasDump) {
+    busy.value = true;
+    try {
+      await loadSavedSnapshot(false, false);
+    } finally {
+      busy.value = false;
+    }
   }
 }
 onUnmounted(() => {
@@ -239,16 +258,14 @@ async function reloadDump() {
 onMounted(async () => {
   if (wailsHost) {
     await checkSetup();
-    timer = setInterval(() => void checkSetup(), 3000);
-    await refreshStatus();
-    if (status.value?.hasDump) {
-      busy.value = true;
-      try {
-        await loadSavedSnapshot(false, false);
-      } finally {
-        busy.value = false;
+    timer = setInterval(() => {
+      // Setup checks inspect the game process and plugin on disk. Once ready,
+      // only refresh where that information is visible, not behind every tab.
+      if (!document.hidden && (!ready.value || route.name === 'settings' || route.name === 'holiday')) {
+        void checkSetup();
       }
-    }
+    }, 3000);
+    await loadStartupSnapshot();
     return;
   }
   const legacy = await window.api?.holiday.dashboard().catch(() => null);
@@ -349,7 +366,7 @@ onMounted(async () => {
             v-for="item in nav"
             :key="item.mode"
             :to="{ name: item.mode }"
-             class="workspace-tab shrink-0 whitespace-nowrap border-b-2 px-3 py-2.5 text-xs font-medium"
+              class="workspace-tab inline-flex h-11 shrink-0 items-center justify-center gap-2 whitespace-nowrap border-b-2 px-3 text-xs font-medium leading-none transition-colors"
              :class="
                route.name !== 'holiday' && state.mode === item.mode
                  ? 'border-emerald-400 text-emerald-300'
@@ -357,18 +374,18 @@ onMounted(async () => {
              "
             @click="setMode(item.mode)"
           >
-            <UiIcon :name="item.icon" class="mr-1 inline-block" />
-            {{ item.mode === 'shortlist' ? `Shortlist (${state.shortlist.size})` : item.label }}
+            <UiIcon :name="item.icon" :size="16" />
+            <span>{{ item.mode === 'shortlist' ? `Shortlist (${state.shortlist.size})` : item.label }}</span>
           </RouterLink>
            <RouterLink
              :to="{ name: 'holiday' }"
-            class="workspace-tab ml-auto shrink-0 whitespace-nowrap border-b-2 px-3 py-2.5 text-xs font-semibold"
+            class="workspace-tab ml-auto inline-flex h-11 shrink-0 items-center justify-center gap-2 whitespace-nowrap border-b-2 px-3 text-xs font-semibold leading-none transition-colors"
             :class="route.name === 'holiday'
               ? 'border-emerald-400 text-emerald-300'
               : 'border-transparent text-slate-400 hover:bg-white/5 hover:text-slate-200'"
           >
-            <UiIcon name="tool" class="mr-1 inline-block" />
-            Game Tools
+            <UiIcon name="tool" :size="16" />
+            <span>Game Tools</span>
           </RouterLink>
         </nav>
       </header>

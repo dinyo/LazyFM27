@@ -8,6 +8,7 @@ export interface Column {
   width?: number;
   format?: (value: any, row: any) => string;
   sortValue?: (row: any) => unknown;
+  localSort?: boolean;
   /** Optional cell tooltip, commonly used to explain an estimate's source. */
   title?: (row: any) => string;
   /** Freeze this column on the left (the name column). */
@@ -25,9 +26,9 @@ export interface Column {
 import { autoPreview, previewOpen } from '../lib/playerPreview';
 import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue';
 import type { CSSProperties } from 'vue';
-import { applyFilters, saveShortlist, state } from '../stores/state';
+import { applyFilters, nameSortValue, saveShortlist, state } from '../stores/state';
 import ClubName from './ClubName.vue';
-import { getAge, metaPaScore, metaScore, natsLabel } from '../lib/models';
+import { bestMetaPosition, fmtMeta, getAge, metaPaScore, metaScore, natsLabel } from '../lib/models';
 import { metricColorClass, tableRankVersion, type RankPopulation, type RankedMetric } from '../lib/rankings';
 import UiButton from './ui/UiButton.vue';
 import UiCheckbox from './ui/UiCheckbox.vue';
@@ -44,6 +45,7 @@ interface Props {
   storageKey?: string;
   population?: RankPopulation;
   externalOrder?: boolean;
+  rowColor?: (row: any) => string;
 }
 
 const props = withDefaults(defineProps<Props>(), {
@@ -65,7 +67,8 @@ const emit = defineEmits<{
   (e: 'sort-change', key: string, direction: 1 | -1): void;
 }>();
 const usesStoreOrder = computed(() => window.api?.host === 'wails' && props.storageKey !== 'clubs');
-const externalOrderActive = computed(() => props.externalOrder || usesStoreOrder.value);
+const externalOrderActive = computed(() => props.externalOrder ||
+  (usesStoreOrder.value && !props.columns.find((column) => column.key === sortKey.value)?.localSort));
 
 const STAR_W = 34;
 const ROW_H = 30;
@@ -253,7 +256,16 @@ const visibleColumns = computed<Column[]>(() => {
 const starColumn = computed(() => props.columns.find((c) => c.star));
 
 function widthOf(col: Column): number {
-  return colWidths.value[col.key] ?? col.width ?? 120;
+  const width = colWidths.value[col.key] ?? col.width ?? 120;
+  return showBestMeta.value && col.key === 'meta' ? Math.max(width, 64) + 112 : width;
+}
+
+const showBestMeta = computed(() => props.population === 'players' && !!state.metaViewPos && !state.hideMeta);
+
+function bestMetaText(row: any): string {
+  const best = bestMetaPosition(row);
+  if (!best || best.pos === state.metaViewPos) return '';
+  return `(${best.pos} ${fmtMeta(best.score)})`;
 }
 
 const totalWidth = computed(
@@ -327,6 +339,23 @@ function toggleShortlist(row: any, index: number): void {
 // --- sorting ---------------------------------------------------------------
 const sortKey = ref('');
 const sortDir = ref<1 | -1>(1);
+const localSecondarySorts = ref<Array<{ key: string; dir: number }>>([]);
+const secondarySorts = computed({
+  get: () => usesStoreOrder.value ? state.secondarySorts : localSecondarySorts.value,
+  set: (value) => {
+    if (usesStoreOrder.value) state.secondarySorts = value;
+    else localSecondarySorts.value = value;
+  },
+});
+const sortRules = computed(() => sortKey.value
+  ? [{ key: sortKey.value, dir: sortDir.value }, ...secondarySorts.value]
+  : []);
+function sortPriority(key: string): number {
+  return sortRules.value.findIndex((rule) => rule.key === key) + 1;
+}
+function sortDirection(key: string): number {
+  return sortRules.value.find((rule) => rule.key === key)?.dir ?? 1;
+}
 const collator = new Intl.Collator('en', { numeric: true });
 
 watch(
@@ -359,6 +388,7 @@ function sortValue(row: any, col: Column): unknown {
       return null;
     }
   }
+  if (col.key === 'name') return nameSortValue(row?.name);
   const value = row?.[col.key];
   if (value != null) return value;
   const derived = derivedSort[col.key];
@@ -406,14 +436,23 @@ function compareValues(a: unknown, b: unknown): number {
   return collator.compare(String(a), String(b));
 }
 
-function toggleSort(col: Column): void {
+function toggleSort(col: Column, multi = false): void {
+  if (multi && sortKey.value && sortKey.value !== col.key) {
+    const existing = secondarySorts.value.find((rule) => rule.key === col.key);
+    secondarySorts.value = existing
+      ? secondarySorts.value.map((rule) => rule.key === col.key ? { ...rule, dir: -rule.dir } : rule)
+      : [...secondarySorts.value, { key: col.key, dir: isNumericCol(col) ? -1 : 1 }];
+    if (usesStoreOrder.value) applyFilters();
+    return;
+  }
+  if (!multi) secondarySorts.value = [];
   if (sortKey.value === col.key) {
     sortDir.value = sortDir.value === 1 ? -1 : 1;
   } else {
     sortKey.value = col.key;
     sortDir.value = isNumericCol(col) ? -1 : 1;
   }
-  if (usesStoreOrder.value) {
+  if (usesStoreOrder.value && !col.localSort) {
     state.sortKey = sortKey.value;
     state.sortDir = sortDir.value;
     applyFilters();
@@ -425,19 +464,19 @@ function toggleSort(col: Column): void {
 function onHeaderClick(e: MouseEvent, col: Column): void {
   if (suppressHeaderClick) return;
   if ((e.target as HTMLElement | null)?.closest('.resize-grip')) return;
-  toggleSort(col);
+  toggleSort(col, e.shiftKey);
 }
 
 function onHeaderKey(e: KeyboardEvent, col: Column): void {
   if (e.key === 'Enter' || e.key === ' ') {
     e.preventDefault();
-    toggleSort(col);
+    toggleSort(col, e.shiftKey);
   }
 }
 
 function ariaSort(key: string): 'ascending' | 'descending' | 'none' {
-  if (sortKey.value !== key) return 'none';
-  return sortDir.value === 1 ? 'ascending' : 'descending';
+  if (!sortPriority(key)) return 'none';
+  return sortDirection(key) === 1 ? 'ascending' : 'descending';
 }
 
 /**
@@ -448,19 +487,33 @@ function ariaSort(key: string): 'ascending' | 'descending' | 'none' {
  */
 const sortedRows = computed(() => {
   const rows = props.rows;
-  if (externalOrderActive.value) return rows;
+  if (externalOrderActive.value && !secondarySorts.value.length) return rows;
   const key = sortKey.value;
   if (!key) return rows;
   const col = columnByKey(key);
   if (!col || rows.length < 2) return rows;
 
+  const rules = sortRules.value.flatMap((rule) => {
+    const column = columnByKey(rule.key);
+    return column ? [{ ...rule, column }] : [];
+  });
   const indexed = rows.map((row, index) => ({
     row,
     index,
-    value: sortValue(row, col),
+    values: rules.map((rule) => sortValue(row, rule.column)),
   }));
-  const direction = sortDir.value;
-  indexed.sort((a, b) => compareValues(a.value, b.value) * direction || a.index - b.index);
+  indexed.sort((a, b) => {
+    for (let i = 0; i < rules.length; i++) {
+      const av = a.values[i];
+      const bv = b.values[i];
+      if (av == null && bv == null) continue;
+      if (av == null) return 1;
+      if (bv == null) return -1;
+      const order = compareValues(av, bv) * rules[i].dir;
+      if (order) return order;
+    }
+    return a.index - b.index;
+  });
   return indexed.map((entry) => entry.row);
 });
 
@@ -657,7 +710,10 @@ function onDocPointer(e: MouseEvent): void {
 function onDocKey(e: KeyboardEvent): void {
   if (e.key === 'Escape') {
     if (menuOpen.value || rowMenuOpen.value) closeMenus();
-    else if (active.value && supportsPlayerActions.value && !e.defaultPrevented) previewOpen.value = false;
+    else if (active.value && !e.defaultPrevented &&
+        !(e.target as HTMLElement)?.closest('input,textarea,select,[contenteditable="true"],[role="dialog"]')) {
+      clearRowSelection();
+    }
     return;
   }
   if (props.selectable && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a' &&
@@ -684,9 +740,9 @@ onActivated(() => { active.value = true; });
 onDeactivated(() => { active.value = false; });
 const selectedId = computed(() => active.value ? state.selected?.[props.idKey] : undefined);
 const rowDisplay = computed(() => [
-  props.rows, visibleColumns.value, colWidths.value, props.population, starColumn.value,
+  props.rows, visibleColumns.value, colWidths.value, props.population, starColumn.value, props.rowColor,
   state.cur, state.wagePer, state.hist, state.hideCapa, state.hideMeta,
-  state.metaViewPos, state.interestKind, tableRankVersion(props.population),
+  state.metaViewPos, state.filters.posMinProf, state.interestKind, tableRankVersion(props.population),
 ]);
 const padTop = computed(() => start.value * ROW_H);
 const padBottom = computed(() => Math.max(0, sortedRows.value.length - end.value) * ROW_H);
@@ -738,6 +794,25 @@ onBeforeUnmount(() => {
 
 // --- selection & row click -------------------------------------------------
 const anchorIndex = ref<number | null>(null);
+
+function clearRowSelection(): void {
+  if (!active.value) return;
+  emit('update:selectedIds', new Set());
+  state.selected = null;
+  anchorIndex.value = null;
+  previewOpen.value = false;
+}
+
+function onTableBlankClick(event: MouseEvent): void {
+  const target = event.target as HTMLElement;
+  if (target.closest('thead,tr[data-player-row],button,input,a')) return;
+  clearRowSelection();
+}
+
+function selectionColor(row: any, index: number): string | undefined {
+  if (props.selectedIds.has(rowId(row, index)) || selectedId.value === rowId(row, index)) return '#164e7a';
+  return props.rowColor?.(row) || undefined;
+}
 
 function rowId(row: any, index: number): number {
   const value = row?.[props.idKey];
@@ -871,6 +946,7 @@ const menuStyle = computed<CSSProperties>(() => ({
       tabindex="0"
       class="min-h-0 flex-1 overflow-auto rounded-md border border-slate-700 bg-slate-900"
       @scroll.passive="onScroll"
+      @click="onTableBlankClick"
     >
       <table
         class="table-fixed select-text border-collapse text-xs"
@@ -898,7 +974,7 @@ const menuStyle = computed<CSSProperties>(() => ({
                :class="[
                  isSticky(col) ? 'z-30 border-r' : 'z-20',
                  col.align === 'right' ? 'text-right' : '',
-                 col.key === sortKey ? 'text-emerald-300' : '',
+                  sortPriority(col.key) ? 'text-emerald-300' : '',
                 dragKey === col.key ? 'opacity-50' : '',
                 dropKey === col.key && dragKey !== col.key ? 'bg-white/10' : '',
               ]"
@@ -916,11 +992,12 @@ const menuStyle = computed<CSSProperties>(() => ({
               <span class="block truncate">
                  {{ col.label }}
                  <UiIcon
-                   v-if="col.key === sortKey"
-                   :name="sortDir === 1 ? 'chevron-up' : 'chevron-down'"
+                    v-if="sortPriority(col.key)"
+                    :name="sortDirection(col.key) === 1 ? 'chevron-up' : 'chevron-down'"
                    size="0.8em"
                    class="ml-1 inline-block"
-                 />
+                  />
+                  <sup v-if="sortRules.length > 1 && sortPriority(col.key)" class="ml-0.5 text-[9px] text-emerald-300">{{ sortPriority(col.key) }}</sup>
               </span>
               <span
                 class="resize-grip absolute right-0 top-0 h-full w-1.5 cursor-col-resize hover:bg-emerald-400/40"
@@ -939,14 +1016,15 @@ const menuStyle = computed<CSSProperties>(() => ({
           </tr>
           <tr
             v-for="(row, i) in slice"
+            data-player-row
             :key="rowId(row, start + i)"
-            v-memo="[row, start + i, rowDisplay, selectedIds.has(rowId(row, start + i)), selectedId === rowId(row, start + i), isShortlisted(row, start + i), state.interestTrials.get(row.id)]"
-             class="group cursor-pointer select-text hover:bg-white/5"
+            v-memo="[row, start + i, rowDisplay, selectedIds.has(rowId(row, start + i)), selectedId === rowId(row, start + i), isShortlisted(row, start + i), state.interestTrials.get(row.id), rowColor?.(row)]"
+             class="data-player-row group cursor-pointer select-text hover:bg-white/5"
             :class="[
               selectedIds.has(rowId(row, start + i)) ? 'bg-emerald-400/15' : '',
               selectedId === rowId(row, start + i) ? 'is-selected bg-emerald-400/10' : '',
             ]"
-            :style="{ height: ROW_H + 'px' }"
+            :style="{ height: ROW_H + 'px', backgroundColor: selectionColor(row, start + i), boxShadow: selectedIds.has(rowId(row, start + i)) || selectedId === rowId(row, start + i) ? 'inset 0 1px #38bdf8, inset 0 -1px #38bdf8' : undefined }"
             @mousedown="preventSelectionOnModifiedClick"
             @contextmenu="openRowMenu($event, row)"
             @click="onRowClick($event, row, start + i)"
@@ -955,7 +1033,7 @@ const menuStyle = computed<CSSProperties>(() => ({
               v-if="starColumn"
               class="sticky left-0 cursor-pointer px-0 text-center"
               :class="selectedIds.has(rowId(row, start + i)) || selectedId === rowId(row, start + i) ? 'bg-emerald-950' : 'bg-slate-900 group-hover:bg-slate-800'"
-              :style="{ left: starLeft + 'px', zIndex: 11, width: STAR_W + 'px' }"
+              :style="{ left: starLeft + 'px', zIndex: 11, width: STAR_W + 'px', backgroundColor: selectionColor(row, start + i) }"
               @click.stop="toggleShortlist(row, start + i)"
             >
               <span
@@ -978,7 +1056,7 @@ const menuStyle = computed<CSSProperties>(() => ({
                   col.align === 'right' ? 'text-right tabular-nums' : '',
                   metricClass(col, row),
                 ]"
-              :style="cellStyle(col)"
+              :style="[cellStyle(col), isSticky(col) ? { backgroundColor: selectionColor(row, start + i) } : {}]"
               :title="col.title?.(row)"
             >
               <ClubName v-if="col.key === 'club'" :player="row" />
@@ -993,6 +1071,10 @@ const menuStyle = computed<CSSProperties>(() => ({
                   </button>
                 </span>
               </div>
+              <span v-else-if="col.key === 'meta' && showBestMeta" class="grid grid-cols-[104px_minmax(0,1fr)] items-baseline gap-2 tabular-nums">
+                <span class="truncate text-left text-[11px] text-slate-500" :title="bestMetaText(row)">{{ bestMetaText(row) }}</span>
+                <span class="truncate text-right">{{ cellText(col, row) }}</span>
+              </span>
               <template v-else>{{ cellText(col, row) }}</template>
             </td>
           </tr>
@@ -1063,3 +1145,9 @@ const menuStyle = computed<CSSProperties>(() => ({
     </div>
   </div>
 </template>
+
+<style scoped>
+.data-player-row:hover > td {
+  box-shadow: inset 0 0 0 999px rgb(255 255 255 / 8%);
+}
+</style>

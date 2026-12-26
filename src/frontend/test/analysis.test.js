@@ -35,6 +35,20 @@ test('playing time XI prioritizes unhappy eligible players and breaks ties by Me
 });
 const an = await import('../src/lib/analysis.ts');
 
+test('on-demand club squads use current club IDs and exclude other clubs and outgoing loans', () => {
+  const players = [
+    { id: 1, clubId: 10, club: 'Alpha' },
+    { id: 2, clubId: 20, club: 'Beta', ownerClubId: 10, ownerClub: 'Alpha' },
+    { id: 3, clubId: 10, club: 'Alpha', ownerClubId: 20, ownerClub: 'Beta' },
+  ];
+  const index = an.indexPlayersByClub(players);
+  assert.deepEqual(an.squadForClub({ id: 10, name: 'Alpha' }, index).map(p => p.id), [1, 3]);
+  assert.deepEqual(an.squadForClub({ name: 'Alpha' }, index).map(p => p.id), [1, 3]);
+  assert.deepEqual(an.squadForClub({ id: 30, name: 'Empty' }, index), []);
+  assert.equal(an.metricStats([], () => null), null);
+  assert.equal(an.calculateClubBestXi({ id: 30, name: 'Empty' }, index)?.average ?? null, null);
+});
+
 const player = (id, positions, proficiency, teamType = 0) => ({
   id, name: `Player ${id}`, posArr: positions, posProficiency: proficiency,
   teamType, attrs: { Finishing: 12 },
@@ -42,6 +56,21 @@ const player = (id, positions, proficiency, teamType = 0) => ({
 
 const indexOf = (...entries) =>
   new Map(entries.map(([p, scores]) => [p, new Map(Object.entries(scores))]));
+
+test('squad XI positions exclude starters from backups and leave excess players unassigned', async () => {
+  const { squadLineupPositions } = await import('../src/lib/squad-lineups.ts');
+  const players = [1, 2, 3].map((id) => ({
+    ...player(id, ['ST'], { ST: 20 }), injured: true,
+  }));
+  const formation = [{ role: 'af', line: 'fw', side: 'C', t: 15, l: 50 }];
+  const { primary, backup } = squadLineupPositions(players, formation, 15);
+  assert.equal(primary.size, 1);
+  assert.equal(backup.size, 1);
+  assert.equal([...primary.values()][0], 'ST');
+  assert.equal([...backup.values()][0], 'ST');
+  assert.ok([...primary.keys()].every((id) => !backup.has(id)));
+  assert.equal(players.filter((p) => !primary.has(String(p.id)) && !backup.has(String(p.id))).length, 1);
+});
 
 test('Hungarian solver picks a minimum-cost assignment', () => {
   const assignment = xi.solveMinCostAssignment([

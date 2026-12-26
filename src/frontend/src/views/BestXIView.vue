@@ -400,7 +400,7 @@ const pitchKeys = ['', 'gk', 'dr', 'dc-r', 'dc', 'dc-l', 'dl', 'wbr', 'dm-r', 'd
   'mr', 'mc-r', 'mc', 'mc-l', 'ml', 'amr', 'amc-r', 'amc', 'amc-l', 'aml', 'st-r', 'st', 'st-l'];
 const picking = ref('');
 const happinessResult = computed(() => playingTimeXI(squad.value, formation.value, metaIndex.value, threshold.value));
-const pickLabels = { meta: 'Meta', metapa: 'Meta PA', happiness: 'Playing time' };
+const pickLabels = { meta: 'Meta', metapa: 'PA Meta', happiness: 'Playing time' };
 async function pickXI(mode: keyof typeof pickLabels) {
   if (picking.value || !window.api?.pickBestXI) return;
   const result = mode === 'meta' ? metaResult.value : mode === 'metapa' ? paResult.value : happinessResult.value;
@@ -589,7 +589,7 @@ onMounted(() => {
   <div class="min-h-0 min-w-0 flex-1 space-y-4 overflow-y-auto pr-2">
     <header class="flex flex-wrap items-center justify-between gap-3">
       <div class="flex flex-wrap items-center gap-2">
-        <h1 class="text-lg font-semibold text-slate-100">Best XI</h1>
+        <h1 class="text-lg font-semibold text-slate-100">Tactic</h1>
         <UiButton v-if="useGoBestXi" type="button" class="border border-rose-400/50 px-3 py-1.5 text-xs text-rose-200"
                   :disabled="checking || !fullSquad.length || !!picking" @click="autoUnavailable">
           {{ checking ? 'Checking FM…' : 'Set Auto Unavailable' }}
@@ -707,7 +707,7 @@ onMounted(() => {
         <div class="grid min-w-[1160px] grid-cols-[repeat(2,minmax(0,1.55fr)_minmax(220px,1fr))] gap-3">
        <section class="flex min-h-[650px] min-w-0 flex-col gap-2 overflow-hidden rounded-lg border border-slate-700 bg-slate-900 p-2">
          <div class="flex items-center justify-between border-b border-slate-700 px-2 py-1">
-           <h2 class="text-sm font-bold text-amber-300">Meta</h2>
+            <h2 class="text-sm font-bold text-amber-300">Best XI Meta</h2>
            <UiButton v-if="useGoBestXi" class="bg-emerald-400 px-2 py-1 text-xs text-slate-950" :disabled="checking || !!picking || metaResult.filled !== 11"
              title="Open the matching tactic in FM first" @click="pickXI('meta')">{{ picking === 'meta' ? 'Picking…' : 'Set Pick' }}</UiButton>
          </div>
@@ -725,20 +725,20 @@ onMounted(() => {
 
        <section class="flex min-h-[650px] min-w-0 flex-col gap-2 overflow-hidden rounded-lg border border-slate-700 bg-slate-900 p-2">
          <div class="flex items-center justify-between border-b border-slate-700 px-2 py-1">
-           <h2 class="text-sm font-bold text-amber-300">Meta PA</h2>
+            <h2 class="text-sm font-bold text-amber-300">Best XI PA Meta</h2>
            <UiButton v-if="useGoBestXi" class="bg-emerald-400 px-2 py-1 text-xs text-slate-950" :disabled="checking || !!picking || paResult.filled !== 11"
              title="Open the matching tactic in FM first" @click="pickXI('metapa')">{{ picking === 'metapa' ? 'Picking…' : 'Set Pick' }}</UiButton>
          </div>
           <Pitch class="min-h-0 flex-1" :lineup="paResult.lineup" title="Best XI" score-key="metapa" @ignore="ignore" @select="openPlayer" />
          <div class="flex min-h-8 items-center justify-between gap-2 rounded-md border border-slate-600 bg-slate-950 px-2 py-1 text-xs text-slate-400">
-           <span>Average XI Meta PA score:</span>
+           <span>Average XI PA Meta score:</span>
            <strong :class="metricValueColorClass('metapa', paResult.average)">{{ fmtMeta(paResult.average) }}</strong>
         </div>
       </section>
 
         <RemainingPlayers class="flex h-[650px] min-w-0 flex-col overflow-hidden rounded-lg border border-slate-700 bg-slate-900"
                           :players="paRemainingPlayers" :scores="paIndex" :threshold="threshold" :positions="remainingPositions"
-                          label="Remaining players · Meta PA" score-label="Meta PA" score-key="metapa"
+                          label="Remaining players · PA Meta" score-label="PA Meta" score-key="metapa"
                           @ignore="ignore" @select="openPlayer" />
         <section class="col-start-1 flex min-w-0 flex-col gap-2 rounded-lg border border-slate-700 bg-slate-900 p-2">
           <div class="flex items-center justify-between border-b border-slate-700 px-2 py-1">

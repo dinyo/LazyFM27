@@ -46,6 +46,13 @@ function toggleCredit(event: Event) {
   void act(() => holiday.setCredit(enabled));
 }
 
+function togglePressConferenceCredit(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const enabled = input.checked;
+  input.checked = dashboard.value?.pressConferenceCredit ?? false;
+  void act(() => holiday.setPressConferenceCredit(enabled));
+}
+
 onActivated(() => {
   void refresh();
   timer = setInterval(refresh, 2000);
@@ -117,6 +124,21 @@ onDeactivated(() => clearInterval(timer));
         Credit matches played on Holiday
       </label>
       <p v-if="!wails" class="text-xs text-slate-400">Enabling credit turns off legacy automation and event suppression.</p>
+    </section>
+
+    <section v-if="!dashboard?.installer" class="space-y-2 rounded-lg border border-slate-800 bg-slate-900 p-4">
+      <h2 class="text-sm font-semibold">Press conference credit</h2>
+      <label class="flex items-center gap-2 text-sm">
+        <input
+          type="checkbox"
+          class="accent-emerald-400"
+          :checked="dashboard?.pressConferenceCredit"
+          :disabled="busy || !dashboard?.folder || (wails && !dashboard.ready)"
+          @change="togglePressConferenceCredit"
+        />
+        Credit assistant press conferences to manager
+      </label>
+      <p v-if="!wails" class="text-xs text-slate-400">Applies whenever the assistant speaks: Send Assistant, Holiday, and automatic press conferences. Effects, history, and stats are treated as the manager's.</p>
     </section>
 
     <p v-if="error || dashboard?.startupError" role="alert" class="whitespace-pre-line text-sm text-red-400">{{ error || dashboard?.startupError }}</p>

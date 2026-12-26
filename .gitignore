@@ -6,3 +6,6 @@ research/
 src/frontend/node_modules/
 src/frontend/dist/
 src/icon_windows_amd64.syso
+src/frontend/package.json.md5
+src/frontend/wailsjs/
+src/build/

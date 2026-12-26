@@ -12,12 +12,13 @@ const W = 240, H = 70, padL = 34, padR = 8, padT = 8, padB = 12;
 async function load() {
   const id = props.player?.id;
   const manager = state.meta?.manager || 'default';
+  const saveName = String(state.meta?.saveName || '');
   pts.value = [];
   const api = (window as any).api;
   if (!api?.historySeries || !props.player?.id) return;
   try {
-    const r = await api.historySeries(id, manager);
-    if (props.player?.id !== id || (state.meta?.manager || 'default') !== manager) return;
+    const r = await api.historySeries(id, saveName, manager);
+    if (props.player?.id !== id || String(state.meta?.saveName || '') !== saveName || (state.meta?.manager || 'default') !== manager) return;
     const dates: string[] = r?.dates || [];
     const entries: Record<string, [number, number, number]> = r?.entries || {};
     let cur: [number, number, number] | null = null;
@@ -29,7 +30,7 @@ async function load() {
     // No saved snapshots for this player.
   }
 }
-activeWatch(watch(() => [props.player?.id, state.meta?.manager], load, { immediate: true }));
+activeWatch(watch(() => [props.player?.id, state.meta?.manager, state.meta?.saveName], load, { immediate: true }));
 
 function series(key: 'ca' | 'pa' | 'v') {
   const vals = pts.value.map((p) => p[key]).filter((v): v is number => typeof v === 'number' && v > 0);

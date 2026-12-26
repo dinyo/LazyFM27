@@ -48,9 +48,27 @@ func matchesFile(path, hash string) bool {
 	return err == nil && strings.EqualFold(fmt.Sprintf("%x", h.Sum(nil)), hash)
 }
 
+func pluginHash(path string) string {
+	if len(pluginSHA256) == 64 {
+		return pluginSHA256
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(data))
+}
+
 func pluginPaths(folder string) (string, string) {
 	exe, _ := os.Executable()
-	return filepath.Join(filepath.Dir(exe), pluginName), filepath.Join(folder, "BepInEx", "plugins", "LazyFM27", pluginName)
+	source := filepath.Join(filepath.Dir(exe), pluginName)
+	if _, err := os.Stat(source); err != nil {
+		devSource := filepath.Join("build", "bin", pluginName)
+		if _, devErr := os.Stat(devSource); devErr == nil {
+			source = devSource
+		}
+	}
+	return source, filepath.Join(folder, "BepInEx", "plugins", "LazyFM27", pluginName)
 }
 
 // Called under App.mu. Avoid hashing the large game image on every UI poll.
@@ -68,12 +86,13 @@ func (a *App) pluginStatus(folder string, state object) {
 	}
 	source, target := pluginPaths(folder)
 	state["dllPath"] = target
+	expectedHash := pluginHash(source)
 	if _, err := os.Stat(filepath.Join(folder, "BepInEx", "core", "BepInEx.Unity.IL2CPP.dll")); err != nil {
 		state["dllStatus"] = "27.2.1 · Loader missing"
 		state["startupError"] = "BepInEx IL2CPP is required."
 		return
 	}
-	if matchesFile(target, pluginSHA256) {
+	if matchesFile(target, expectedHash) {
 		state["dllStatus"], state["ready"] = "27.2.1 · DLL installed", true
 		return
 	}
@@ -91,8 +110,8 @@ func (a *App) pluginStatus(folder string, state object) {
 	if !os.IsNotExist(targetErr) && !update && !devUpdate {
 		state["dllStatus"] = "27.2.1 · DLL conflict"
 		state["startupError"] = "An unverified plugin occupies the destination. Installation blocked."
-	} else if !matchesFile(source, pluginSHA256) {
-		state["startupError"] = "Keep the matching LazyFM27.dll beside LazyFM27.exe."
+	} else if !matchesFile(source, expectedHash) {
+		state["startupError"] = "Development plugin DLL is missing or does not match the running app: " + source
 	} else if state["running"] == true {
 		state["startupError"] = "Close FM27 before installing the plugin."
 	} else {
@@ -151,7 +170,7 @@ func (a *App) Install(loader bool) (string, error) {
 
 func installPlugin(source, target string, replaceUnverified bool) error {
 	data, err := os.ReadFile(source)
-	if err != nil || !strings.EqualFold(fmt.Sprintf("%x", sha256.Sum256(data)), pluginSHA256) {
+	if err != nil || !strings.EqualFold(fmt.Sprintf("%x", sha256.Sum256(data)), pluginHash(source)) {
 		return errors.New("plugin verification failed")
 	}
 	if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {

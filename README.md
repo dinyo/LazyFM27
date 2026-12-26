@@ -11,13 +11,12 @@ Tested only on Windows, Steam, and FM 27.2.1
 ## Feature
 
 - Go on Holiday / Vacation, but matches still credited to the manager.
-- Meta Scoring defaults to FM27 Match Lab. Saved selections take precedence. Choose **Meta preset → FM27 Match Lab → Load** to switch.
-
-  Based on [Fm-Match-Lab studies](https://github.com/caiograco289/Fm-Match-Lab/tree/main/docs/studies) 12, 13b, 17 and 21. Scores are relative to attributes of 8 at natural proficiency; negative values are possible. Unknown attributes (0) are skipped. The maximum is 100. AMC and WB use published Catenaccio coefficients with AM and FB proxies for missing attributes. MC averages DM and AMC; WM averages DM and wide AM. Jumping Reach uses a convex curve. Raising both Pace and Acceleration from 8 to 13 adds 7% over their separate gains for outfield players. Curve scaling, conversion, pressure and proficiency adjustments are estimates. These studies predate 27.2.1.
+- Press conferences answered by the assistant (Send Assistant, Holiday, or automatic) credited to the manager.
+- Standard scouting stuff with meta scoring.
 - Best XI with an on-possession tactic imported from the open game or built as a custom tactic.
 - Set first XI in game from Best XI
-- Get interest of a player. (beta, crash potential)
 - Load shortlist from game.
+- Get interest of a player. (better just use load shortlist)
 - Playing time happiness.
 
 ### On progress

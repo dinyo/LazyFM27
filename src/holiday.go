@@ -106,6 +106,7 @@ func (a *App) Dashboard() (object, error) {
 		return nil, err
 	}
 	state["folder"], state["credit"], state["configFound"] = nil, false, false
+	state["pressConferenceCredit"] = false
 	state["dllStatus"] = "DLL · Select game"
 	raw, err := os.ReadFile(a.holidayPreference())
 	if errors.Is(err, os.ErrNotExist) {
@@ -131,7 +132,52 @@ func (a *App) Dashboard() (object, error) {
 	}
 	state["configFound"] = true
 	_, state["credit"] = holidaySettings(string(data), nil)
+	_, state["pressConferenceCredit"] = pressConferenceSettings(string(data), nil)
 	return state, nil
+}
+
+func pressConferenceSettings(text string, change *bool) (string, bool) {
+	lines := strings.Split(text, "\n")
+	section := ""
+	experimental := -1
+	credit, found := false, false
+	for i, line := range lines {
+		part := strings.TrimSpace(strings.TrimPrefix(line, "\ufeff"))
+		if strings.HasPrefix(part, "[") && strings.HasSuffix(part, "]") {
+			section = strings.ToLower(part[1 : len(part)-1])
+			if section == "experimental" {
+				experimental = i
+			}
+			continue
+		}
+		key, value, ok := strings.Cut(line, "=")
+		if !ok || section+"."+strings.ToLower(strings.TrimSpace(key)) != "experimental.creditpressconference" {
+			continue
+		}
+		found, credit = true, strings.EqualFold(strings.TrimSpace(value), "true")
+		if change == nil {
+			continue
+		}
+		lines[i] = key + "= " + strconv.FormatBool(*change)
+		if strings.HasSuffix(line, "\r") {
+			lines[i] += "\r"
+		}
+	}
+	if change == nil {
+		return text, credit
+	}
+	if !found && *change {
+		if experimental < 0 {
+			lines = append(lines, "[Experimental]")
+			experimental = len(lines) - 1
+		}
+		eol := "\n"
+		if strings.HasSuffix(lines[experimental], "\r") {
+			eol = "\r\n"
+		}
+		lines[experimental] = strings.TrimSuffix(lines[experimental], "\r") + eol + "CreditPressConference = true" + strings.TrimSuffix(eol, "\n")
+	}
+	return strings.Join(lines, "\n"), *change
 }
 
 func (a *App) SetCredit(enabled bool) (string, error) {
@@ -154,4 +200,26 @@ func (a *App) SetCredit(enabled bool) (string, error) {
 		return "", err
 	}
 	return "Holiday settings saved.", nil
+}
+
+func (a *App) SetPressConferenceCredit(enabled bool) (string, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	folder, err := a.readyFolder()
+	if err != nil {
+		return "", err
+	}
+	path, err := holidayConfig(folder)
+	if err != nil {
+		return "", err
+	}
+	data, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
+		return "", err
+	}
+	output, _ := pressConferenceSettings(string(data), &enabled)
+	if err := writeLocal(path, []byte(output)); err != nil {
+		return "", err
+	}
+	return "Press conference settings saved.", nil
 }

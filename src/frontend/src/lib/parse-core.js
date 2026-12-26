@@ -5,7 +5,7 @@
 // field never has to be held as a giant string before it is parsed. Repeated strings
 // are interned to keep peak memory down on large saves.
 
-const INTERN_KEYS = ['club', 'ownerClub', 'div', 'pos', 'foot', 'expires', 'dob', 'job'];
+const INTERN_KEYS = ['club', 'ownerClub', 'div', 'pos', 'foot', 'expires', 'dob', 'job', 'contractType'];
 
 function internStrings(obj, pool) {
   for (const k of INTERN_KEYS) {

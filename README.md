@@ -3,7 +3,7 @@
 Tools for a lazy manager.\
 (Not stable. Beware AI slop.)
 
-![LazyFM27 My Player squad view with Best XI and Backup XI highlighting](docs/screenshot-my-player.png)
+![LazyFM27 My Player squad view with Best XI and Backup XI highlighting](docs/screenshot-my-player.webp)
 
 ## Requirements
 

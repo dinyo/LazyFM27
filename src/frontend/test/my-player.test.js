@@ -18,6 +18,8 @@ registerHooks({
 globalThis.window = { api: {} };
 
 const { myClubPlayers } = await import('../src/lib/my-player.ts');
+const { squadLineupPositions } = await import('../src/lib/squad-lineups.ts');
+const { XI_FORMATIONS } = await import('../src/lib/bestxi.ts');
 
 test('reserve team players are included when the reserve team is selected', () => {
   const players = [
@@ -91,6 +93,19 @@ test('loaned players use the owner squad group instead of the borrowing club gro
   const players = [{ id: 1, club: 'Chelsea', ownerClub: 'City', teamType: 0, ownerTeamType: 11 }];
   assert.deepEqual(myClubPlayers(players, { myClub: 'City' }, ['youth']).map(p => p.id), [1]);
   assert.deepEqual(myClubPlayers(players, { myClub: 'City' }, ['first']), []);
+});
+
+test('lineup positions exclude loaned players from Best and Backup XI', () => {
+  const players = [
+    { id: 1, name: 'Loanee', club: 'Town FC', ownerClub: 'Parent FC', attrs: { Finishing: 20 },
+      posArr: ['ST'], posProficiency: { ST: 20 }, _domain: { metaByPosition: { ST: 20 } } },
+    { id: 2, name: 'Own striker', club: 'Town FC', ownerClub: 'Town FC', attrs: { Finishing: 15 },
+      posArr: ['ST'], posProficiency: { ST: 20 }, _domain: { metaByPosition: { ST: 15 } } },
+  ];
+  const result = squadLineupPositions(players, XI_FORMATIONS['4-2-4'], 15);
+  assert.equal(result.primary.has('1'), false);
+  assert.equal(result.backup.has('1'), false);
+  assert.equal(result.primary.get('2'), 'ST');
 });
 
 test('same-name mens and womens squads remain separate', () => {

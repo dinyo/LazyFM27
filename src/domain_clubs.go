@@ -1,21 +1,28 @@
 package main
 
 import (
-	"errors"
+	"fmt"
 	"sort"
 	"strconv"
 	"strings"
 )
 
 // FilterDomainClubs applies the Club view's text and numeric range filters.
+// The club catalog comes from SQLite (see App.clubRows), so this never waits
+// for the full player/staff snapshot restore.
 func (a *App) FilterDomainClubs(request object) ([]any, error) {
-	if err := a.waitDomainSnapshot(); err != nil {
-		return nil, err
-	}
 	a.mu.RLock()
-	defer a.mu.RUnlock()
-	if a.domainSnapshot == nil {
-		return nil, errors.New("snapshot is not loaded")
+	cacheKey := fmt.Sprintf("%d:%d:%s", a.dumpRevision, a.domainQueryEpoch, snapshotPresetFingerprint(request))
+	a.mu.RUnlock()
+	a.clubCacheMu.Lock()
+	if cached := a.clubOrderCache[cacheKey]; cached != nil {
+		a.clubCacheMu.Unlock()
+		return cached, nil
+	}
+	a.clubCacheMu.Unlock()
+	clubs, err := a.clubRows()
+	if err != nil {
+		return nil, err
 	}
 	filters := asObject(request["filters"])
 	ranges := asObject(filters["ranges"])
@@ -23,7 +30,7 @@ func (a *App) FilterDomainClubs(request object) ([]any, error) {
 	nation := strings.ToLower(strings.TrimSpace(stringValue(filters["nation"])))
 	division := strings.ToLower(strings.TrimSpace(stringValue(filters["division"])))
 	filtered := []object{}
-	for _, club := range asRows(a.domainSnapshot["clubs"]) {
+	for _, club := range clubs {
 		if name != "" && !strings.Contains(strings.ToLower(stringValue(club["name"])), name) {
 			continue
 		}
@@ -95,22 +102,42 @@ func (a *App) FilterDomainClubs(request object) ([]any, error) {
 			result = append(result, "name:"+strings.ToLower(stringValue(club["name"])))
 		}
 	}
+	a.clubCacheMu.Lock()
+	if a.clubOrderCache == nil {
+		a.clubOrderCache = map[string][]any{}
+	}
+	if _, exists := a.clubOrderCache[cacheKey]; !exists {
+		a.clubOrderCache[cacheKey] = result
+		a.clubOrderOrder = append(a.clubOrderOrder, cacheKey)
+		for len(a.clubOrderOrder) > 8 {
+			oldest := a.clubOrderOrder[0]
+			a.clubOrderOrder = a.clubOrderOrder[1:]
+			delete(a.clubOrderCache, oldest)
+		}
+	}
+	a.clubCacheMu.Unlock()
 	return result, nil
 }
 
 // DomainClubFacets returns the club filter options derived from the loaded dump.
 func (a *App) DomainClubFacets() (object, error) {
-	if err := a.waitDomainSnapshot(); err != nil {
-		return nil, err
-	}
 	a.mu.RLock()
-	defer a.mu.RUnlock()
-	if a.domainSnapshot == nil {
-		return nil, errors.New("snapshot is not loaded")
+	facetKey := fmt.Sprintf("%d:%d", a.dumpRevision, a.domainQueryEpoch)
+	a.mu.RUnlock()
+	a.clubCacheMu.Lock()
+	if a.clubFacetsCache != nil && a.clubFacetsKey == facetKey {
+		cached := a.clubFacetsCache
+		a.clubCacheMu.Unlock()
+		return cached, nil
+	}
+	a.clubCacheMu.Unlock()
+	clubs, err := a.clubRows()
+	if err != nil {
+		return nil, err
 	}
 	nations := map[string]bool{}
 	divisions := map[string]bool{}
-	for _, club := range asRows(a.domainSnapshot["clubs"]) {
+	for _, club := range clubs {
 		if nation := clubNationValue(club); nation != "" {
 			nations[nation] = true
 		}
@@ -121,11 +148,22 @@ func (a *App) DomainClubFacets() (object, error) {
 	nationList := sortedDomainKeys(nations)
 	divisionList := sortedDomainKeys(divisions)
 
+	// Active divisions come from SQLite when the full snapshot has not been
+	// restored yet; scanning 47k in-memory players for a facet list is waste.
 	activeCounts := map[string]int{}
-	for _, player := range asRows(a.domainSnapshot["players"]) {
-		division := strings.TrimSpace(stringValue(player["div"]))
-		if division != "" {
-			activeCounts[division]++
+	if counts, err := a.clubActiveDivisions(); err == nil && len(counts) > 0 {
+		for division, count := range counts {
+			activeCounts[division] = count
+		}
+	} else {
+		a.mu.RLock()
+		players := asRows(a.domainSnapshot["players"])
+		a.mu.RUnlock()
+		for _, player := range players {
+			division := strings.TrimSpace(stringValue(player["div"]))
+			if division != "" {
+				activeCounts[division]++
+			}
 		}
 	}
 	activeDivisions := make([]string, 0, len(activeCounts))
@@ -139,9 +177,14 @@ func (a *App) DomainClubFacets() (object, error) {
 		}
 		return strings.Compare(strings.ToLower(left), strings.ToLower(right)) < 0
 	})
-	return object{
+	result := object{
 		"nations": nationList, "divisions": divisionList, "activeDivisions": activeDivisions,
-	}, nil
+	}
+	a.clubCacheMu.Lock()
+	a.clubFacetsKey = facetKey
+	a.clubFacetsCache = result
+	a.clubCacheMu.Unlock()
+	return result, nil
 }
 
 func sortedDomainKeys(values map[string]bool) []string {

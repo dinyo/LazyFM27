@@ -43,6 +43,9 @@ func (a *App) CalculateComparisonRows(request object) (object, error) {
 		}
 		candidates := make([]object, 0, len(players))
 		for _, player := range players {
+			if request["hideLoan"] == true && isOnLoan(player) {
+				continue
+			}
 			if domainGenderMatches(player, request["gender"]) &&
 				(sourceName == "shortlist" || groups[squadTeamGroup(player, meta)]) {
 				candidates = append(candidates, player)

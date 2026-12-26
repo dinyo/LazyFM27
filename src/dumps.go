@@ -1,10 +1,8 @@
 package main
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,7 +10,7 @@ import (
 	"sort"
 )
 
-var archiveName = regexp.MustCompile(`^dump-[0-9]+-[0-9]+\.json$`)
+var archiveName = regexp.MustCompile(`^snapshot-[0-9]+-[0-9]+\.sqlite$`)
 
 func (a *App) OpenDataFolder() error {
 	if err := os.MkdirAll(a.dataDir, 0700); err != nil {
@@ -25,32 +23,27 @@ func (a *App) OpenDataFolder() error {
 	return cmd.Process.Release()
 }
 
-// The plugin writes meta first. Avoid decoding the player database for a listing.
 func dumpInfo(path string) (object, error) {
-	f, err := os.Open(path)
+	info, err := os.Stat(path)
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
-	info, err := f.Stat()
+	meta, counts, err := readSnapshotMetaAndCounts(path)
 	if err != nil {
 		return nil, err
 	}
-	var meta struct{ Manager, MyClub, GameDate, Generated string }
-	d := json.NewDecoder(io.LimitReader(f, 1<<20))
-	if tok, _ := d.Token(); tok == json.Delim('{') {
-		if key, _ := d.Token(); key == "meta" {
-			_ = d.Decode(&meta)
-		}
-	}
-	return object{"name": info.Name(), "size": info.Size(), "manager": meta.Manager,
-		"club": meta.MyClub, "date": meta.GameDate, "generated": meta.Generated,
-		"stamp": fmt.Sprintf("%d-%d", info.ModTime().UnixNano(), info.Size())}, nil
+	return object{
+		"name": filepath.Base(path), "size": info.Size(), "manager": stringValue(meta["manager"]),
+		"club": stringValue(meta["myClub"]), "date": stringValue(meta["gameDate"]),
+		"generated": stringValue(meta["generated"]), "players": counts["players"],
+		"staff": counts["staff"], "clubs": counts["clubs"],
+		"stamp": fmt.Sprintf("%d-%d", info.ModTime().UnixNano(), info.Size()),
+	}, nil
 }
 
-// writeLocal replaces dump.json atomically, so a hard link retains the old contents.
+// archiveDump links the current active database to an immutable archive name.
 func (a *App) archiveDump() error {
-	path := filepath.Join(a.dataDir, "dump.json")
+	path := a.snapshotPath()
 	info, err := dumpInfo(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -58,7 +51,7 @@ func (a *App) archiveDump() error {
 	if err != nil {
 		return err
 	}
-	target := filepath.Join(a.dataDir, "dump-"+info["stamp"].(string)+".json")
+	target := filepath.Join(a.dataDir, "snapshot-"+info["stamp"].(string)+".sqlite")
 	if err := os.Link(path, target); err == nil {
 		return nil
 	} else if errors.Is(err, os.ErrExist) {
@@ -88,7 +81,7 @@ func (a *App) ListDumps() ([]object, error) {
 		return nil, err
 	}
 	for _, file := range files {
-		if !file.Type().IsRegular() || (file.Name() != "dump.json" && !archiveName.MatchString(file.Name())) {
+		if !file.Type().IsRegular() || (file.Name() != snapshotDBFile && !archiveName.MatchString(file.Name())) {
 			continue
 		}
 		row, err := dumpInfo(filepath.Join(a.dataDir, file.Name()))
@@ -102,7 +95,7 @@ func (a *App) ListDumps() ([]object, error) {
 }
 
 func (a *App) DeleteDump(name, stamp string) error {
-	if name != "dump.json" && !archiveName.MatchString(name) {
+	if name != snapshotDBFile && !archiveName.MatchString(name) {
 		return errors.New("invalid snapshot name")
 	}
 	if !a.scan.TryLock() {
@@ -116,30 +109,26 @@ func (a *App) DeleteDump(name, stamp string) error {
 	if err != nil || row["stamp"] != stamp {
 		return errors.New("snapshot changed; refresh Settings and retry")
 	}
-	if name == "dump.json" {
-		// Also discard the plugin's staging copy when it is the same scan.
-		stage := filepath.Join(a.dataDir, "scout", "dump.json")
-		if other, err := dumpInfo(stage); err == nil && row["generated"] != "" &&
-			other["generated"] == row["generated"] && other["size"] == row["size"] {
-			if err := removeLocal(stage); err != nil {
-				return err
-			}
-		}
+	stage := filepath.Join(a.dataDir, "scout", "scan.bin")
+	if name == snapshotDBFile {
+		// A completed scan has already been imported into the active database;
+		// remove its staging binary with the active snapshot.
+		_ = removeLocal(stage)
 	}
 	if err := os.Remove(path); err != nil {
 		return err
 	}
-	if name == "dump.json" {
+	for _, suffix := range []string{"-journal", "-wal", "-shm"} {
+		_ = removeLocal(path + suffix)
+	}
+	if name == snapshotDBFile {
 		a.invalidateDump()
-		if err := removeSnapshotCache(a.dataDir); err != nil {
-			return err
-		}
 	}
 	return nil
 }
 
 func (a *App) UseDump(name, stamp string) error {
-	if name != "dump.json" && !archiveName.MatchString(name) {
+	if name != snapshotDBFile && !archiveName.MatchString(name) {
 		return errors.New("invalid snapshot name")
 	}
 	if !a.scan.TryLock() {
@@ -153,26 +142,29 @@ func (a *App) UseDump(name, stamp string) error {
 	if err != nil || row["stamp"] != stamp {
 		return errors.New("snapshot changed; refresh Settings and retry")
 	}
-	if name == "dump.json" {
+	if name == snapshotDBFile {
 		return nil
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return err
-	}
-	if err := validateScan(data); err != nil {
-		return err
 	}
 	if err := a.archiveDump(); err != nil {
 		return err
 	}
-	if err := writeLocal(filepath.Join(a.dataDir, "dump.json"), data); err != nil {
-		return err
+	active := a.snapshotPath()
+	_ = os.Remove(active)
+	if err := os.Link(path, active); err != nil {
+		data, readErr := os.ReadFile(path)
+		if readErr != nil {
+			return readErr
+		}
+		if writeErr := writeLocal(active, data); writeErr != nil {
+			return writeErr
+		}
 	}
 	if err := os.Remove(path); err != nil {
 		return err
 	}
 	a.invalidateDump()
+	// Persisted presets are fingerprinted in the database itself; PrepareSnapshot
+	// re-enriches if the active preset differs from the selected archive.
 	return nil
 }
 
@@ -180,4 +172,6 @@ func (a *App) invalidateDump() {
 	a.dumpRevision++
 	a.domainSnapshot, a.domainPlayers, a.domainHistory, a.scanStatus = nil, nil, nil, nil
 	a.domainKey, a.domainRestore, a.domainRestoreKey = "", nil, ""
+	a.domainPresetHash = ""
+	a.bumpQueryEpoch()
 }

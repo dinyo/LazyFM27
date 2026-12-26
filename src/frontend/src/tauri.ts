@@ -1,6 +1,5 @@
 // Keep the existing scouting views independent of the desktop transport.
 import { beginOperation } from './lib/activity';
-import { readStoredSnapshot, storeSnapshotInBackground } from './lib/snapshotCache';
 const invoke = (window as unknown as {
   __TAURI__?: { core: { invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> } };
 }).__TAURI__?.core.invoke;
@@ -11,7 +10,9 @@ const wails = (window as unknown as {
 if (invoke || wails) {
   const unsupported = () => Promise.reject(new Error('This action requires a live game integration.'));
   const call = async <T>(method: string, args: unknown[], command: string, legacyArgs?: Record<string, unknown>): Promise<T> => {
-    const finish = ['Status', 'FMStatus', 'Dashboard', 'ReadDumpChunk'].includes(method) ? () => {} : beginOperation();
+    const finish = ['Status', 'FMStatus', 'Dashboard', 'PrepareSnapshot',
+      'QueryRows', 'PlayersById', 'LoadShortlist', 'SaveShortlist', 'LoadDomainClubs',
+      'WindowFacets', 'SyncSnapshotHistory', 'RecordSnapshotHistory'].includes(method) ? () => {} : beginOperation();
     try {
       if (wails?.[method]) return await wails[method](...args);
       return await (invoke ? invoke<T>(command, legacyArgs) : unsupported());
@@ -19,48 +20,9 @@ if (invoke || wails) {
       finish();
     }
   };
-  const begin = new Set<(id: number) => void>();
-  const chunk = new Set<(data: ArrayBuffer, received: number, total: number, id: number) => void>();
-  const end = new Set<(ok: boolean, id: number) => void>();
-  let generation = 0;
   let domainPresetReady: Promise<unknown> = Promise.resolve();
   const afterDomainPreset = <T>(method: string, args: unknown[], command: string, legacyArgs?: Record<string, unknown>) =>
     Promise.resolve().then(() => domainPresetReady).then(() => call<T>(method, args, command, legacyArgs));
-  function subscribe<T>(set: Set<T>, callback: T) {
-    set.add(callback);
-    return () => { set.delete(callback); };
-  }
-  function loadSnapshotInWorker(preset: unknown): Promise<any> {
-    return new Promise((resolve, reject) => {
-      const worker = new Worker(new URL('./workers/snapshot.worker.ts', import.meta.url), { type: 'module' });
-      let settled = false;
-      const finish = () => {
-        if (settled) return;
-        settled = true;
-        worker.terminate();
-      };
-      worker.onmessage = (event: MessageEvent) => {
-        const msg = event.data;
-        if (msg?.type === 'done') {
-          finish();
-          resolve(msg.data);
-        } else if (msg?.type === 'error') {
-          finish();
-          reject(new Error(String(msg.message || 'Snapshot parsing failed.')));
-        }
-      };
-      worker.onerror = (event: ErrorEvent) => {
-        finish();
-        reject(new Error(event.message || 'The snapshot parser worker stopped unexpectedly.'));
-      };
-      worker.onmessageerror = () => {
-        finish();
-        reject(new Error('The snapshot parser could not receive the snapshot.'));
-      };
-      worker.postMessage({ type: 'load', preset: preset || {} });
-    });
-  }
-
   window.api = {
     host: wails ? 'wails' : 'tauri',
     holiday: {
@@ -74,23 +36,17 @@ if (invoke || wails) {
       installLoader: () => call('Install', [true], 'install', { loader: true }),
     },
     status: () => call('Status', [], 'status'),
-    async loadSnapshot(preset) {
-      if (!wails) return call('LoadSnapshot', [], 'load_snapshot', { preset });
-      let key = '';
-      try {
-        const prepared = await wails.PrepareSnapshot?.(preset);
-        key = typeof prepared?.key === 'string' ? prepared.key : '';
-        if (prepared?.hit && key) {
-          const cached = await readStoredSnapshot(key);
-          if (cached) return cached;
-        }
-      } catch {
-        // A prepare failure falls through to the normal prepared snapshot path.
-      }
-      const data = await loadSnapshotInWorker(preset);
-      if (key) storeSnapshotInBackground(key, data);
-      return data;
-    },
+    prepareSnapshot: preset => call('PrepareSnapshot', [preset || {}], 'prepare_snapshot', { preset }),
+    queryRows: request => call('QueryRows', [request], 'query_rows', { request }),
+    playersById: ids => call('PlayersById', [ids], 'players_by_id', { ids }),
+    loadDomainClubs: () => call('LoadDomainClubs', [], 'load_domain_clubs'),
+    clubPlayers: () => call('WindowClubPlayers', [], 'window_club_players'),
+    calculateClubMeta: request => call('CalculateClubMeta', [request], 'calculate_club_meta', { request }),
+    windowFacets: mode => call('WindowFacets', [mode], 'window_facets', { mode }),
+    loadShortlist: () => call('LoadShortlist', [], 'load_shortlist'),
+    saveShortlist: ids => call('SaveShortlist', [ids], 'save_shortlist', { ids }),
+    syncSnapshotHistory: request => call('SyncSnapshotHistory', [request], 'sync_snapshot_history', { request }),
+    recordSnapshotHistory: () => call('RecordSnapshotHistory', [], 'record_snapshot_history'),
     setDomainPreset: preset => {
       const update = call<Record<string, any>>('SetDomainPreset', [preset], 'set_domain_preset', { preset });
       domainPresetReady = update.catch(() => undefined);
@@ -106,36 +62,6 @@ if (invoke || wails) {
     filterDomainClubs: request => call('FilterDomainClubs', [request], 'filter_domain_clubs', { request }),
     domainClubFacets: () => call('DomainClubFacets', [], 'domain_club_facets'),
     calculateComparisonRows: request => afterDomainPreset('CalculateComparisonRows', [request], 'calculate_comparison_rows', { request }),
-    async loadDump() {
-      const id = ++generation;
-      begin.forEach(listener => listener(id));
-      let ok = false;
-      try {
-        const { dumpSize: total, revision } = await window.api.status();
-        if (!total) return { ok, id };
-        for (let offset = 0; offset < total;) {
-          const payload = await call<ArrayBuffer | string>('ReadDumpChunk', [offset, total, revision], 'read_dump_chunk', { offset, total });
-          let data: ArrayBuffer;
-          if (typeof payload === 'string') {
-            const binary = atob(payload);
-            const bytes = new Uint8Array(binary.length);
-            for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-            data = bytes.buffer;
-          } else data = payload;
-          if (id !== generation || !data.byteLength) return { ok, id };
-          offset += data.byteLength;
-          chunk.forEach(listener => listener(data, offset, total, id));
-        }
-        ok = true;
-        return { ok, id };
-      } finally {
-        end.forEach(listener => listener(ok, id));
-      }
-    },
-    onDumpBegin: callback => subscribe(begin, callback),
-    onDumpChunk: callback => subscribe(chunk, callback),
-    onDumpEnd: callback => subscribe(end, callback),
-    dumpAck: () => { /* Pull-based IPC already waits for each chunk. */ },
     scanGame: () => call('ScanGame', [], 'refresh'),
     loadGameShortlist: () => call('LoadGameShortlist', [], 'load_game_shortlist'),
     importGameTactic: () => call('ImportGameTactic', [], 'import_game_tactic'),

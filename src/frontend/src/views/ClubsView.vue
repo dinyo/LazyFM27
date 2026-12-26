@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, reactive, ref, toRaw, watch } from 'vue';
+import { computed, reactive, ref, shallowRef, toRaw, watch } from 'vue';
 import { activeWatch } from '../lib/activeWatch';
 import ClubFilterSidebar from '../components/ClubFilterSidebar.vue';
 import DataTable from '../components/DataTable.vue';
@@ -34,6 +34,33 @@ let clubFacetRevision = 0;
 const clubSortKey = ref('');
 const clubSortDirection = ref<1 | -1>(1);
 const goClubOrderActive = computed(() => useGoClubFilter.value);
+const remoteClubs = shallowRef<Club[]>([]);
+let cachedClubsKey = '';
+let cachedClubs: Club[] | null = null;
+activeWatch(watch(
+  () => [state.dataReady, state.dumpStamp, window.api?.host] as const,
+  async ([ready, stamp]) => {
+    if (!ready || window.api?.host !== 'wails' || !window.api?.loadDomainClubs) return;
+    const key = String(stamp || '');
+    if (cachedClubs && key === cachedClubsKey) {
+      remoteClubs.value = cachedClubs;
+      return;
+    }
+    try {
+      const rows = await window.api.loadDomainClubs();
+      if (Array.isArray(rows)) {
+        remoteClubs.value = rows as Club[];
+        cachedClubs = rows as Club[];
+        cachedClubsKey = key;
+      }
+    } catch {
+      remoteClubs.value = [];
+    }
+  },
+  { immediate: true },
+));
+let cachedClubOrderKey = '';
+let cachedClubOrder: string[] | null = null;
 
 function changeClubSort(key: string, direction: 1 | -1): void {
   clubSortKey.value = key;
@@ -75,6 +102,25 @@ async function calculateSelected(): Promise<void> {
   calculationNote.value = '';
   const source = calculated.value;
   try {
+    if (window.api?.host === 'wails' && window.api.calculateClubMeta) {
+      const remote = await window.api.calculateClubMeta({
+        keys: targets.map(clubKey),
+        threshold: state.profThreshold,
+      });
+      if (calculated.value !== source) return;
+      const results = new Map(source);
+      for (const club of targets) {
+        const key = clubKey(club);
+        results.set(key, {
+          bestXi: remote?.[key]?.bestXi ?? null,
+          avgMeta: remote?.[key]?.avgMeta ?? null,
+          avgPaMeta: remote?.[key]?.avgPaMeta ?? null,
+        });
+      }
+      calculated.value = results;
+      calculationNote.value = `${targets.length} club(s) calculated. Missing player data or an incomplete XI remains blank.`;
+      return;
+    }
     // Let the button repaint before running the on-demand lineup solver.
     await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
     const results = new Map(source);
@@ -114,7 +160,9 @@ function valueOf(club: Club, column: ClubColumn): unknown {
 }
 
 const clubs = computed<Club[]>(() => {
-  const loaded = toRaw(state.clubs || []) as Club[];
+  const loaded = (window.api?.host === 'wails' && window.api?.loadDomainClubs
+    ? remoteClubs.value
+    : toRaw(state.clubs || [])) as Club[];
   if (loaded.length) return loaded;
 
   // Older dumps can be marked as adapted while still lacking a club catalog.
@@ -164,19 +212,41 @@ const clubs = computed<Club[]>(() => {
   return [...byName.values()];
 });
 
+const clubOrderCache = new Map<string, string[]>();
+
 activeWatch(watch(
-  () => ({
-    filters: JSON.parse(JSON.stringify(filters)),
-    keys: clubs.value.map(clubKey),
-    stamp: state.dumpStamp,
-    sortKey: clubSortKey.value,
-    sortDir: clubSortDirection.value,
-    ready: state.dataReady,
-    go: useGoClubFilter.value,
-  }),
+  () => {
+    const stamp = state.dumpStamp;
+    const sortKey = clubSortKey.value;
+    const sortDir = clubSortDirection.value;
+    const ready = state.dataReady;
+    const go = useGoClubFilter.value;
+    const filtersJson = JSON.stringify(filters);
+    const requestKey = `${stamp}:${sortKey}:${sortDir}:${filtersJson}`;
+    const cached = go && clubOrderCache.get(requestKey);
+    return {
+      filters: JSON.parse(filtersJson) as ClubFilters,
+      stamp,
+      sortKey,
+      sortDir,
+      ready,
+      go,
+      requestKey,
+      cachedOrder: cached && cached !== goClubOrder.value ? cached : null,
+    };
+  },
   async (request) => {
     const revision = ++clubFilterRevision;
-    goClubOrder.value = null;
+    if (request.cachedOrder) {
+      goClubOrder.value = request.cachedOrder;
+      return;
+    }
+    // Keep the previous rows on screen while Go recomputes: clearing to null
+    // here flashes an empty table, and on every KeepAlive reactivation the
+    // watcher replays and would clear again. Only clear on a new dump.
+    if (request.go && cachedClubOrderKey && !request.requestKey.startsWith(cachedClubOrderKey.split(':')[0] + ':')) {
+      goClubOrder.value = null;
+    }
     if (!request.go || !request.ready || !window.api?.filterDomainClubs) return;
     try {
       const keys = await window.api.filterDomainClubs({
@@ -185,7 +255,14 @@ activeWatch(watch(
         sortDir: request.sortDir,
       });
       if (revision === clubFilterRevision && Array.isArray(keys)) {
-        goClubOrder.value = keys.map(String);
+        const order = keys.map(String);
+        goClubOrder.value = order;
+        cachedClubOrder = order;
+        cachedClubOrderKey = request.requestKey;
+        clubOrderCache.set(request.requestKey, order);
+        if (clubOrderCache.size > 16) {
+          clubOrderCache.delete(clubOrderCache.keys().next().value as string);
+        }
       }
     } catch {
       if (revision === clubFilterRevision) {
@@ -195,16 +272,27 @@ activeWatch(watch(
   },
   { deep: true, immediate: true },
 ));
+let cachedFacetsKey = '';
+let cachedFacets: Record<string, any> | null = null;
+
 activeWatch(watch(
   () => [useGoClubFilter.value, state.dataReady, state.dumpStamp] as const,
-  async ([useGo, ready]) => {
+  async ([useGo, ready, stamp]) => {
     const revision = ++clubFacetRevision;
-    goClubFacets.value = null;
+    const facetKey = String(stamp || '');
+    if (useGo && cachedFacets && cachedFacetsKey === facetKey) {
+      goClubFacets.value = cachedFacets;
+      return;
+    }
+    // Keep previous facets while refetching instead of blanking the sidebar
+    // on every tab round-trip (KeepAlive resume replays this watcher).
     if (!useGo || !ready || !window.api?.domainClubFacets) return;
     try {
       const facets = await window.api.domainClubFacets();
       if (revision === clubFacetRevision && useGoClubFilter.value && state.dataReady) {
         goClubFacets.value = facets;
+        cachedFacets = facets;
+        cachedFacetsKey = facetKey;
       }
     } catch {
       if (revision === clubFacetRevision) goClubFacets.value = null;
@@ -212,15 +300,27 @@ activeWatch(watch(
   },
   { immediate: true },
 ));
+const availableClubColumnKeys = computed<Set<string>>(() => {
+  const found = new Set<string>(['name', 'nation']);
+  const check = allColumns.filter((column) => column.key !== 'name' && column.key !== 'nation' && !metaKeys.has(column.key));
+  if (clubs.value.length && check.length) {
+    for (const club of clubs.value) {
+      for (const column of check) {
+        if (found.has(column.key)) continue;
+        const value = valueOf(club, column);
+        if (value != null && value !== '') found.add(column.key);
+      }
+      if (found.size >= check.length + 2) break;
+    }
+  }
+  return found;
+});
 const columns = computed(() =>
   allColumns.filter((column) =>
     column.key === 'name' ||
     column.key === 'nation' ||
     metaKeys.has(column.key) ||
-    clubs.value.some((club) => {
-      const value = valueOf(club, column);
-      return value != null && value !== '';
-    }),
+    availableClubColumnKeys.value.has(column.key),
   ),
 );
 const tableColumns = computed<Column[]>(() => {
@@ -244,10 +344,15 @@ const activeRanges = computed(() => {
   }
   return ranges;
 });
+const clubsByKey = computed(() => {
+  const byKey = new Map<string, Club>();
+  for (const club of clubs.value) byKey.set(clubKey(club), club);
+  return byKey;
+});
 const visible = computed(() => {
   if (useGoClubFilter.value) {
     if (!goClubOrder.value) return [];
-    const byKey = new Map(clubs.value.map((club) => [clubKey(club), club]));
+    const byKey = clubsByKey.value;
     return goClubOrder.value!.map((key) => byKey.get(key)).filter((club): club is Club => !!club);
   }
   const filtered = filterClubs(clubs.value, filters);
@@ -323,7 +428,11 @@ function cell(club: Club, column: ClubColumn): string {
         </UiButton>
       </header>
 
-      <div class="min-h-0 flex-1">
+      <!-- A flex column wrapper keeps DataTable's root height-constrained so its
+           scroller stays a fixed viewport and the row window stays ~40 rows.
+           A plain block div here lets the scroller grow to all 4008 rows, which
+           defeats virtual scrolling and makes every sort/filter take seconds. -->
+      <div class="flex min-h-0 flex-1 flex-col">
         <DataTable
           :columns="tableColumns"
           :rows="visible"

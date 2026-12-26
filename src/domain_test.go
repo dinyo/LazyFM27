@@ -108,6 +108,42 @@ func TestCompileMetaPresetAndScore(t *testing.T) {
 	}
 }
 
+// FM27 has separate men's (small id) and women's (2e9 id) club objects with
+// the same name. clubId must follow the player's division first, then gender,
+// never just the name — otherwise a men's squad lands on the women's row.
+func TestAdaptScoutDumpAssignsClubIDByGender(t *testing.T) {
+	dump := object{
+		"meta": object{"myClub": "Arsenal"},
+		"players": []any{
+			object{"id": 1, "club": "Arsenal", "div": "Premier League"},                                        // man: no gender field
+			object{"id": 2, "club": "Arsenal", "div": "Barclays Women's Super League", "gender": 1.0},          // woman
+			object{"id": 3, "club": "Solo FC", "div": "Novira Cymru Premier"},                                   // man, only women's row exists
+			object{"id": 4, "club": "Penybont", "div": "Novira Cymru Premier", "ownerClub": "Arsenal"},          // owner resolution too
+		},
+		"staff": []any{},
+		"clubs": []any{
+			object{"id": 602.0, "name": "Arsenal", "div": "Premier League"},
+			object{"id": 2000104296.0, "name": "Arsenal", "div": "Barclays Women's Super League"},
+			object{"id": 2000314830.0, "name": "Solo FC", "div": "North Wales Women's League East"},
+			object{"id": 74032529.0, "name": "Penybont", "div": "Genero Adran South"},
+		},
+	}
+	adaptScoutDump(dump)
+	players := asRows(dump["players"])
+	if got := players[0]["clubId"]; got != 602.0 {
+		t.Fatalf("man clubId = %v, want 602 (men's row)", got)
+	}
+	if got := players[1]["clubId"]; got != 2000104296.0 {
+		t.Fatalf("woman clubId = %v, want 2000104296 (women's row)", got)
+	}
+	if got := players[2]["clubId"]; got != 2000314830.0 {
+		t.Fatalf("man without men's row clubId = %v, want fallback 2000314830", got)
+	}
+	if got := players[3]["ownerClubId"]; got != 602.0 {
+		t.Fatalf("ownerClubId = %v, want 602 (men's row by division/gender)", got)
+	}
+}
+
 func TestAdaptScoutDumpNormalizesFieldsAndSynthesizesClubs(t *testing.T) {
 	dump := object{
 		"meta": object{"myClub": "Town FC"},
@@ -656,6 +692,129 @@ func TestCalculateSquadAnalysisDerivesOrderedPositionsFromFormationInGo(t *testi
 	}
 }
 
+func TestCalculateBestXIExcludesLoanedPlayers(t *testing.T) {
+	app := &App{domainSnapshot: object{
+		"players": []any{
+			object{
+				"id": 1, "club": "Town FC", "ownerClub": "Parent FC", "teamType": 0.0,
+				"attrs": object{"Finishing": 20.0},
+				"posArr": []any{"ST"}, "posProficiency": object{"ST": 20.0},
+				"_domain": object{"teamGroup": "first", "metaByPosition": object{"ST": 20.0}, "metaPaByPosition": object{"ST": 20.0}},
+			},
+			object{
+				"id": 2, "club": "Town FC", "ownerClub": "Town FC", "teamType": 0.0,
+				"attrs": object{"Finishing": 10.0},
+				"posArr": []any{"ST"}, "posProficiency": object{"ST": 20.0},
+				"_domain": object{"teamGroup": "first", "metaByPosition": object{"ST": 10.0}, "metaPaByPosition": object{"ST": 10.0}},
+			},
+		},
+	}}
+	result, err := app.CalculateBestXI(object{
+		"ids": []any{1, 2}, "club": "town fc",
+		"groups": []any{"first"}, "formation": asSlice(domainMustFormation("4-2-4")), "threshold": 15,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta := result["meta"].(*domainLineupResult)
+	lineup := []string{}
+	for _, raw := range meta.Lineup {
+		if id := asObject(raw)["playerId"]; id != nil {
+			lineup = append(lineup, idKey(id))
+		}
+	}
+	if meta.Filled != 1 || len(lineup) != 1 || lineup[0] != "2" {
+		t.Fatalf("lineup IDs = %v (filled %d), want only player 2", lineup, meta.Filled)
+	}
+	if got := asSlice(result["ignoredIds"]); len(got) != 1 || idKey(got[0]) != "1" {
+		t.Fatalf("ignored IDs = %v, want loaned player [1]", got)
+	}
+	if got := asSlice(result["activeSquadIds"]); len(got) != 1 || idKey(got[0]) != "2" {
+		t.Fatalf("active squad IDs = %v, want [2]", got)
+	}
+}
+
+func TestCalculateSquadAnalysisLineupsExcludeLoanedPlayers(t *testing.T) {
+	app := &App{domainSnapshot: object{
+		"players": []any{
+			object{
+				"id": 1, "club": "Town FC", "ownerClub": "Parent FC",
+				"attrs": object{"Finishing": 20.0},
+				"posArr": []any{"ST"}, "posProficiency": object{"ST": 20.0},
+				"_domain": object{"teamGroup": "first", "metaByPosition": object{"ST": 20.0}},
+			},
+			object{
+				"id": 2, "club": "Town FC", "ownerClub": "Town FC",
+				"attrs": object{"Finishing": 10.0},
+				"posArr": []any{"ST"}, "posProficiency": object{"ST": 20.0},
+				"_domain": object{"teamGroup": "first", "metaByPosition": object{"ST": 10.0}},
+			},
+		},
+	}}
+	result, err := app.CalculateSquadAnalysis(object{
+		"ids": []any{1, 2}, "groups": []any{"first"},
+		"formation": asSlice(domainMustFormation("4-2-4")), "threshold": 15,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	primary := asObject(result["lineups"])["primary"].(*domainLineupResult)
+	if primary.Filled != 1 || !assignedDomainPlayers(primary)["2"] || assignedDomainPlayers(primary)["1"] {
+		t.Fatalf("primary lineup = %#v, want only player 2", primary)
+	}
+	hidden, err := app.CalculateSquadAnalysis(object{
+		"ids": []any{1, 2}, "groups": []any{"first"},
+		"positions": []any{"ST"}, "threshold": 15, "hideLoan": true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if size := asObject(hidden["summary"])["size"]; size != 1 {
+		t.Fatalf("hidden-loan summary size = %v, want 1", size)
+	}
+	ids := asSlice(asObject(asObject(hidden["positions"])["ST"])["ids"])
+	if len(ids) != 1 || idKey(ids[0]) != "2" {
+		t.Fatalf("hidden-loan ST ids = %v, want [2]", ids)
+	}
+}
+
+func TestPlayerSortSupportsMetaPositionAndBestXi(t *testing.T) {
+	app := &App{domainSnapshot: object{"players": []any{
+		object{"id": 1, "name": "A", "_domain": object{"metaPosition": "ST"}},
+		object{"id": 2, "name": "B", "_domain": object{"metaPosition": "GK"}},
+		object{"id": 3, "name": "C", "_domain": object{}},
+	}}}
+	ids, err := app.ApplyDomainFilters(object{
+		"mode": "players", "sortKey": "meta_pos", "sortDir": 1, "filters": object{},
+	})
+	if err != nil || len(ids) != 3 || ids[0] != 2 || ids[1] != 1 || ids[2] != 3 {
+		t.Fatalf("meta position sort = %v, %v", ids, err)
+	}
+	ids, err = app.ApplyDomainFilters(object{
+		"mode": "players", "sortKey": "bestXi", "sortDir": -1,
+		"bestXiSortRanks": object{"1": 2.0, "2": 5.0}, "filters": object{},
+	})
+	if err != nil || len(ids) != 3 || ids[0] != 2 || ids[1] != 1 || ids[2] != 3 {
+		t.Fatalf("Best XI sort = %v, %v", ids, err)
+	}
+}
+
+func TestPlayerSortAppliesSecondarySorts(t *testing.T) {
+	app := &App{domainSnapshot: object{"players": []any{
+		object{"id": 1, "name": "Zed", "ca": 100.0},
+		object{"id": 2, "name": "Alpha", "ca": 100.0},
+		object{"id": 3, "name": "Beta", "ca": 90.0},
+	}}}
+	ids, err := app.ApplyDomainFilters(object{
+		"mode": "players", "sortKey": "ca", "sortDir": -1,
+		"secondarySorts": []any{object{"key": "name", "dir": 1.0}},
+		"filters":         object{},
+	})
+	if err != nil || len(ids) != 3 || ids[0] != 2 || ids[1] != 1 || ids[2] != 3 {
+		t.Fatalf("secondary sort = %v, %v", ids, err)
+	}
+}
+
 func TestCalculateSquadAnalysisSortsPositionRowsInGo(t *testing.T) {
 	app := &App{domainSnapshot: object{
 		"players": []any{
@@ -800,6 +959,31 @@ func TestFilterDomainClubsSortsNaturalTextAndKeepsEmptyLast(t *testing.T) {
 	}
 	if len(keys) != 3 || keys[0] != "id:3" || keys[1] != "id:1" || keys[2] != "id:2" {
 		t.Fatalf("descending club keys = %v, want [id:3 id:1 id:2]", keys)
+	}
+}
+
+func TestWindowFacetsReturnsActiveDivisionsFromFinanceData(t *testing.T) {
+	app := &App{domainSnapshot: object{
+		"players": []any{
+			object{"div": "League A"},
+			object{"div": "League B"},
+			object{"div": "League C"},
+		},
+		"clubs": []any{
+			object{"div": "League A", "transferBudget": 100.0},
+			object{"div": "League B", "reputation": 9000.0},
+			object{"div": "League C", "reputation": 6000.0},
+		},
+	}}
+	facets, err := app.WindowFacets("players")
+	if err != nil {
+		t.Fatal(err)
+	}
+	divisions := asSlice(facets["divisions"])
+	active := asSlice(facets["activeDivisions"])
+	if len(divisions) != 3 || asObject(divisions[0])["name"] != "League B" ||
+		len(active) != 1 || asObject(active[0])["name"] != "League A" {
+		t.Fatalf("divisions=%v active=%v, want League B first by reputation and League A active", divisions, active)
 	}
 }
 

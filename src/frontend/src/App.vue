@@ -189,6 +189,12 @@ async function scanGame() {
   error.value = '';
   await nextTick();
   try {
+    if (!state.dataReady && window.api?.setDomainPreset && window.__lazyfmDomainPreset) {
+      // No snapshot is loaded yet; this only records the active preset for the
+      // scan. With an existing snapshot PrepareSnapshot already did it, and
+      // re-applying would needlessly rewrite the whole SQLite database first.
+      await window.api.setDomainPreset(window.__lazyfmDomainPreset);
+    }
     const r = await window.api.scanGame();
     if (!r?.started) {
       await refreshStatus();
@@ -341,7 +347,7 @@ onMounted(async () => {
                 <span v-else class="text-slate-500">No manager</span>
             </div>
             <div class="whitespace-nowrap text-xs text-slate-300">
-              {{ state.players.length }} players · {{ state.staff.length }} staff
+              {{ state.playerCount || state.players.length }} players · {{ state.staffCount || state.staff.length }} staff
             </div>
             <div class="whitespace-nowrap text-xs">
               <span class="text-slate-500">Date</span>
@@ -352,7 +358,7 @@ onMounted(async () => {
           <div class="ml-auto min-w-0 max-w-full truncate whitespace-nowrap text-xs">
             <span v-if="error" class="text-red-400">{{ error }}</span>
             <span v-else-if="status" class="text-slate-400">
-              {{ status.hasDump ? `Dump ready · ${formatSize(status.dumpSize)}` : 'No dump loaded' }}
+              {{ status.hasDump ? `Snapshot ready · ${formatSize(status.dumpSize)}` : 'No snapshot loaded' }}
               <span v-if="status.reader?.state" class="opacity-60"> · reader: {{ status.reader.state }}</span>
             </span>
             <span v-else class="text-slate-400">Checking data…</span>

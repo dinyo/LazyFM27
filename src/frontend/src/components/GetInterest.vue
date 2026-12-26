@@ -15,7 +15,7 @@ function stop() {
 }
 onBeforeUnmount(stop);
 onDeactivated(stop);
-watch(() => state.allPlayers, stop);
+watch(() => [state.allPlayers, state.dumpStamp], stop);
 watch(() => props.selectedIds, () => { error.value = ''; });
 
 async function check() {

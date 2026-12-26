@@ -16,6 +16,7 @@ interface Chip {
 }
 
 const f = state.filters;
+const remoteTotal = computed(() => window.api?.host === 'wails' && !!window.api?.queryRows);
 
 function apply(): void {
   applyFilters();
@@ -304,7 +305,7 @@ function clearAll(): void {
 <template>
   <div class="flex flex-wrap items-center gap-1.5 text-xs">
     <span class="rounded-full border border-emerald-400/40 bg-emerald-400/10 px-2.5 py-0.5 font-semibold text-emerald-300">
-      {{ state.filtered.length.toLocaleString() }} results
+      {{ (remoteTotal ? (state.remoteTotals[state.mode] ?? 0) : state.filtered.length).toLocaleString() }} results
     </span>
     <UiButton
       v-for="chip in chips"

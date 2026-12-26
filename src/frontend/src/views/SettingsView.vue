@@ -81,6 +81,11 @@ async function clearAll() {
   try {
     const r = await window.api.clearData();
     if (!r?.ok) throw new Error('The clear request was not accepted');
+    try {
+      localStorage.removeItem('fm27ms_shortlist');
+    } catch {
+      /* storage unavailable */
+    }
     confirmOpen.value = false;
     window.location.reload();
   } catch (e) {
@@ -110,7 +115,7 @@ async function openFolder() {
   catch (e) { dataError.value = String(e); }
 }
 async function deleteDump(row: LocalDump) {
-  const current = row.name === 'dump.json';
+  const current = row.name === 'snapshot.sqlite';
   const label = [row.manager, row.club, row.date, row.generated].filter(Boolean).join(' · ') || row.name;
   if (!window.confirm(`Delete local snapshot ${label}?\n${current ? 'The app will reload. ' : ''}Your FM save, shortlist and history will stay intact. This cannot be undone.`)) return;
   deleting.value = row.name;
@@ -126,7 +131,7 @@ async function deleteDump(row: LocalDump) {
   }
 }
 async function useDump(row: LocalDump) {
-  if (row.name === 'dump.json') return;
+  if (row.name === 'snapshot.sqlite') return;
   const label = [row.manager, row.club, row.date].filter(Boolean).join(' · ') || row.name;
   if (!window.confirm(`Load local snapshot ${label} as the active career? The current snapshot will be kept in the list.`)) return;
   deleting.value = row.name;
@@ -257,12 +262,12 @@ async function useDump(row: LocalDump) {
               <div class="min-w-0 flex-1">
                 <p class="truncate text-slate-200">
                   {{ row.manager || 'Unknown manager' }} · {{ row.club || 'No club' }}
-                  <span v-if="row.name === 'dump.json'" class="ml-2 text-emerald-300">Current</span>
+                  <span v-if="row.name === 'snapshot.sqlite'" class="ml-2 text-emerald-300">Current</span>
                 </p>
                 <p class="mt-1 text-slate-400" :title="row.name">Game date: {{ row.date || '—' }} · Scanned: {{ row.generated.replace('T', ' ') || '—' }} · {{ (row.size / 1048576).toFixed(1) }} MB</p>
               </div>
               <UiButton class="text-rose-300" :disabled="!!deleting || clearing" :loading="deleting === row.name" @click="deleteDump(row)">Delete</UiButton>
-              <UiButton v-if="row.name !== 'dump.json'" :disabled="!!deleting || clearing" @click="useDump(row)">Load</UiButton>
+              <UiButton v-if="row.name !== 'snapshot.sqlite'" :disabled="!!deleting || clearing" @click="useDump(row)">Load</UiButton>
             </div>
           </div>
           <p v-else-if="!dataError" class="text-xs text-slate-400">No local snapshots.</p>

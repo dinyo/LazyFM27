@@ -1,4 +1,4 @@
-{
+export const growthProfiles: Record<string, Record<string, number[]>> = {
   "ALL": {
     "Crossing": [
       7.5,
@@ -2555,4 +2555,4 @@
       12.9
     ]
   }
-}
+};

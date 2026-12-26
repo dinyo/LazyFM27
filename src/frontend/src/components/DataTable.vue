@@ -24,7 +24,7 @@ export interface Column {
 
 <script setup lang="ts">
 import { autoPreview, previewOpen } from '../lib/playerPreview';
-import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue';
 import type { CSSProperties } from 'vue';
 import { applyFilters, nameSortValue, saveShortlist, state } from '../stores/state';
 import ClubName from './ClubName.vue';
@@ -46,6 +46,10 @@ interface Props {
   population?: RankPopulation;
   externalOrder?: boolean;
   rowColor?: (row: any) => string;
+  /** Server-windowed mode: rows is a sparse array of placeholders + loaded chunks. */
+  remote?: boolean;
+  total?: number;
+  queryKey?: string | number;
 }
 
 const props = withDefaults(defineProps<Props>(), {
@@ -56,6 +60,9 @@ const props = withDefaults(defineProps<Props>(), {
   storageKey: 'default',
   population: 'players',
   externalOrder: false,
+  remote: false,
+  total: 0,
+  queryKey: '',
 });
 const supportsPlayerActions = computed(() =>
   props.population === 'players' && ['players', 'shortlist', 'myplayer'].includes(props.storageKey),
@@ -65,6 +72,7 @@ const emit = defineEmits<{
   (e: 'row-click', row: any): void;
   (e: 'update:selectedIds', ids: Set<number>): void;
   (e: 'sort-change', key: string, direction: 1 | -1): void;
+  (e: 'range', start: number, end: number): void;
 }>();
 const usesStoreOrder = computed(() => window.api?.host === 'wails' && props.storageKey !== 'clubs');
 const externalOrderActive = computed(() => props.externalOrder ||
@@ -325,11 +333,16 @@ function cellStyle(col: Column): CSSProperties {
 
 const colSpan = computed(() => visibleColumns.value.length + (starColumn.value ? 1 : 0));
 
+function isPlaceholder(row: any): boolean {
+  return props.remote && (!row || row.__placeholder === true);
+}
+
 function isShortlisted(row: any, index: number): boolean {
-  return state.shortlist.has(rowId(row, index));
+  return !isPlaceholder(row) && state.shortlist.has(rowId(row, index));
 }
 
 function toggleShortlist(row: any, index: number): void {
+  if (isPlaceholder(row)) return;
   const id = rowId(row, index);
   if (state.shortlist.has(id)) state.shortlist.delete(id);
   else state.shortlist.add(id);
@@ -416,6 +429,7 @@ function isNumericCol(col: Column): boolean {
   if (cached && cached.rows === props.rows) return cached.numeric;
   let numeric = false;
   for (const row of props.rows) {
+    if (isPlaceholder(row)) continue;
     const value = col.sortValue ? sortValue(row, col) : row?.[col.key];
     if (value == null) continue;
     numeric = typeof value === 'number';
@@ -487,6 +501,7 @@ function ariaSort(key: string): 'ascending' | 'descending' | 'none' {
  */
 const sortedRows = computed(() => {
   const rows = props.rows;
+  if (props.remote) return rows;
   if (externalOrderActive.value && !secondarySorts.value.length) return rows;
   const key = sortKey.value;
   if (!key) return rows;
@@ -666,7 +681,7 @@ function resetColumns(): void {
 }
 
 function openRowMenu(e: MouseEvent, row: any): void {
-  if (!supportsPlayerActions.value) return;
+  if (!supportsPlayerActions.value || isPlaceholder(row)) return;
   e.preventDefault();
   e.stopPropagation();
   menuOpen.value = false;
@@ -720,7 +735,10 @@ function onDocKey(e: KeyboardEvent): void {
       scroller.value?.contains(document.activeElement) &&
       !(e.target as HTMLElement)?.closest('input,textarea,select,[contenteditable="true"]')) {
     e.preventDefault();
-    emit('update:selectedIds', new Set(sortedRows.value.map((row, index) => rowId(row, index))));
+    emit('update:selectedIds', new Set(sortedRows.value
+      .map((row, index) => ({ row, index }))
+      .filter(({ row }) => !isPlaceholder(row))
+      .map(({ row, index }) => rowId(row, index))));
   }
 }
 
@@ -730,13 +748,22 @@ const scroller = ref<HTMLElement | null>(null);
 const scrollTop = ref(0);
 const viewportH = ref(480);
 
+const rowCount = computed(() => props.remote ? Math.max(0, props.total ?? props.rows.length) : sortedRows.value.length);
 const start = computed(() => Math.max(0, Math.floor(scrollTop.value / ROW_H) - OVERSCAN));
 const end = computed(() =>
-  Math.min(sortedRows.value.length, start.value + Math.ceil(viewportH.value / ROW_H) + OVERSCAN * 2),
+  Math.min(rowCount.value, start.value + Math.ceil(viewportH.value / ROW_H) + OVERSCAN * 2),
 );
 const slice = computed(() => sortedRows.value.slice(start.value, end.value));
 const active = ref(true);
-onActivated(() => { active.value = true; });
+onActivated(() => {
+  active.value = true;
+  if (!props.remote) return;
+  // KeepAlive reactivation may happen after a query reset while the tab was
+  // hidden. The visible range did not change, so request it explicitly.
+  void nextTick(() => {
+    if (active.value) emit('range', start.value, end.value);
+  });
+});
 onDeactivated(() => { active.value = false; });
 const selectedId = computed(() => active.value ? state.selected?.[props.idKey] : undefined);
 const rowDisplay = computed(() => [
@@ -745,7 +772,15 @@ const rowDisplay = computed(() => [
   state.metaViewPos, state.filters.posMinProf, state.interestKind, tableRankVersion(props.population),
 ]);
 const padTop = computed(() => start.value * ROW_H);
-const padBottom = computed(() => Math.max(0, sortedRows.value.length - end.value) * ROW_H);
+const padBottom = computed(() => Math.max(0, rowCount.value - end.value) * ROW_H);
+
+watch(
+  [start, end],
+  ([nextStart, nextEnd]) => {
+    if (props.remote && active.value) emit('range', nextStart, nextEnd);
+  },
+  { immediate: true },
+);
 
 let scrollFrame = 0;
 function onScroll(): void {
@@ -759,10 +794,22 @@ function onScroll(): void {
 }
 
 watch(
-  () => props.rows,
+  () => [props.rows, props.queryKey],
   () => {
+    if (props.remote && props.queryKey !== undefined) return;
     scrollTop.value = 0;
     if (scroller.value) scroller.value.scrollTop = 0;
+  },
+);
+watch(
+  () => props.queryKey,
+  () => {
+    if (!props.remote) return;
+    scrollTop.value = 0;
+    if (scroller.value) scroller.value.scrollTop = 0;
+    void nextTick(() => {
+      if (active.value) emit('range', 0, Math.min(rowCount.value, Math.ceil(viewportH.value / ROW_H) + OVERSCAN * 2));
+    });
   },
 );
 
@@ -810,11 +857,13 @@ function onTableBlankClick(event: MouseEvent): void {
 }
 
 function selectionColor(row: any, index: number): string | undefined {
+  if (isPlaceholder(row)) return undefined;
   if (props.selectedIds.has(rowId(row, index)) || selectedId.value === rowId(row, index)) return '#164e7a';
   return props.rowColor?.(row) || undefined;
 }
 
 function rowId(row: any, index: number): number {
+  if (isPlaceholder(row)) return -(index + 1);
   const value = row?.[props.idKey];
   return typeof value === 'number' ? value : index;
 }
@@ -826,6 +875,7 @@ function togglePreview(event: KeyboardEvent): void {
 }
 
 function onRowClick(e: MouseEvent, row: any, index: number): void {
+  if (isPlaceholder(row)) return;
   if (supportsPlayerActions.value && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
     if (selectedId.value === rowId(row, index)) previewOpen.value = !previewOpen.value;
     else if (autoPreview.value) previewOpen.value = true;
@@ -845,7 +895,7 @@ function onRowClick(e: MouseEvent, row: any, index: number): void {
       const hi = Math.max(anchorIndex.value, index);
       for (let j = lo; j <= hi; j++) {
         const rangeRow = sortedRows.value[j];
-        if (rangeRow) next.add(rowId(rangeRow, j));
+        if (!isPlaceholder(rangeRow)) next.add(rowId(rangeRow, j));
       }
       emit('update:selectedIds', next);
       state.selected = row;
@@ -893,6 +943,7 @@ function safeText(value: unknown): string {
 }
 
 function cellText(col: Column, row: any): string {
+  if (isPlaceholder(row)) return '';
   if (!col.format) return safeText(row?.[col.key]);
   try {
     return safeText(col.format(row?.[col.key], row));
@@ -924,7 +975,7 @@ async function goToPlayerScreen(row: any): Promise<void> {
 }
 
 function metricClass(col: Column, row: any): string {
-  if (col.key !== 'ca' && col.key !== 'pa' && col.key !== 'meta' && col.key !== 'metapa') return '';
+  if (isPlaceholder(row) || (col.key !== 'ca' && col.key !== 'pa' && col.key !== 'meta' && col.key !== 'metapa')) return '';
   return metricColorClass(col.key as RankedMetric, row, props.population);
 }
 
@@ -1018,10 +1069,11 @@ const menuStyle = computed<CSSProperties>(() => ({
             v-for="(row, i) in slice"
             data-player-row
             :key="rowId(row, start + i)"
-            v-memo="[row, start + i, rowDisplay, selectedIds.has(rowId(row, start + i)), selectedId === rowId(row, start + i), isShortlisted(row, start + i), state.interestTrials.get(row.id), rowColor?.(row)]"
+            v-memo="[row, start + i, rowDisplay, selectedIds.has(rowId(row, start + i)), selectedId === rowId(row, start + i), isShortlisted(row, start + i), state.interestTrials.get(row?.id), isPlaceholder(row) ? '' : rowColor?.(row)]"
              class="data-player-row group cursor-pointer select-text hover:bg-white/5"
             :class="[
               selectedIds.has(rowId(row, start + i)) ? 'bg-emerald-400/15' : '',
+              selectedIds.has(rowId(row, start + i)) || selectedId === rowId(row, start + i) ? 'has-selection-border' : '',
               selectedId === rowId(row, start + i) ? 'is-selected bg-emerald-400/10' : '',
             ]"
             :style="{ height: ROW_H + 'px', backgroundColor: selectionColor(row, start + i), boxShadow: selectedIds.has(rowId(row, start + i)) || selectedId === rowId(row, start + i) ? 'inset 0 1px #38bdf8, inset 0 -1px #38bdf8' : undefined }"
@@ -1037,6 +1089,7 @@ const menuStyle = computed<CSSProperties>(() => ({
               @click.stop="toggleShortlist(row, start + i)"
             >
               <span
+                v-if="!isPlaceholder(row)"
                 class="text-base"
                 :class="isShortlisted(row, start + i) ? 'text-amber-300' : 'text-slate-500 hover:text-amber-300'"
               >
@@ -1057,10 +1110,10 @@ const menuStyle = computed<CSSProperties>(() => ({
                   metricClass(col, row),
                 ]"
               :style="[cellStyle(col), isSticky(col) ? { backgroundColor: selectionColor(row, start + i) } : {}]"
-              :title="col.title?.(row)"
+              :title="isPlaceholder(row) ? undefined : col.title?.(row)"
             >
-              <ClubName v-if="col.key === 'club'" :player="row" />
-              <div v-else-if="col.key === 'name' && supportsPlayerActions" class="flex min-w-0 items-center justify-between gap-1">
+              <ClubName v-if="col.key === 'club' && !isPlaceholder(row)" :player="row" />
+              <div v-else-if="col.key === 'name' && supportsPlayerActions && !isPlaceholder(row)" class="flex min-w-0 items-center justify-between gap-1">
                 <span class="min-w-0 flex-1 truncate">{{ cellText(col, row) }}</span>
                 <span class="flex shrink-0 items-center opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
                   <button type="button" class="rounded p-1 text-slate-500 hover:bg-slate-700 hover:text-slate-100" :aria-label="`Copy ${row.name}`" title="Copy player name" @click.stop="copyPlayerName(row)">
@@ -1071,7 +1124,7 @@ const menuStyle = computed<CSSProperties>(() => ({
                   </button>
                 </span>
               </div>
-              <span v-else-if="col.key === 'meta' && showBestMeta" class="grid grid-cols-[104px_minmax(0,1fr)] items-baseline gap-2 tabular-nums">
+              <span v-else-if="col.key === 'meta' && showBestMeta && !isPlaceholder(row)" class="grid grid-cols-[104px_minmax(0,1fr)] items-baseline gap-2 tabular-nums">
                 <span class="truncate text-left text-[11px] text-slate-500" :title="bestMetaText(row)">{{ bestMetaText(row) }}</span>
                 <span class="truncate text-right">{{ cellText(col, row) }}</span>
               </span>
@@ -1083,7 +1136,7 @@ const menuStyle = computed<CSSProperties>(() => ({
           </tr>
         </tbody>
       </table>
-      <div v-if="!rows.length" class="p-6 text-center text-slate-400">{{ emptyText }}</div>
+      <div v-if="!rowCount" class="p-6 text-center text-slate-400">{{ emptyText }}</div>
     </div>
 
     <div
@@ -1149,5 +1202,11 @@ const menuStyle = computed<CSSProperties>(() => ({
 <style scoped>
 .data-player-row:hover > td {
   box-shadow: inset 0 0 0 999px rgb(255 255 255 / 8%);
+}
+.data-player-row.has-selection-border > td {
+  box-shadow: inset 0 1px #38bdf8, inset 0 -1px #38bdf8;
+}
+.data-player-row.has-selection-border:hover > td {
+  box-shadow: inset 0 1px #38bdf8, inset 0 -1px #38bdf8, inset 0 0 0 999px rgb(255 255 255 / 8%);
 }
 </style>

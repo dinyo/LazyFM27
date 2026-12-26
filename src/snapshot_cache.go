@@ -2,184 +2,192 @@ package main
 
 import (
 	"crypto/sha256"
-	"encoding/json"
+	"database/sql"
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
-
-	fastjson "github.com/goccy/go-json"
+	"sort"
+	"strconv"
+	"strings"
 )
 
-// Bump when the normalized/enriched snapshot shape changes. The cache is only
-// a derived copy of dump.json and can always be rebuilt from the raw snapshot.
-const snapshotCacheVersion = 1
+// The snapshot database is the only persistent data store. There is no JSON
+// transfer or JSON cache: the renderer queries rows from Go/SQLite directly.
 
-const (
-	snapshotCacheFile         = "snapshot-cache.json"
-	snapshotCacheManifestFile = "snapshot-cache.meta.json"
-)
-
-type snapshotCacheManifest struct {
-	Key  string `json:"key"`
-	Size int64  `json:"size"`
+func snapshotPresetFingerprint(data object) string {
+	var b strings.Builder
+	writeFingerprint(&b, data)
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(b.String())))
 }
 
-// snapshotCacheKey ties a cache entry to the raw dump, active preset and cache
-// format. A changed preset or a new scan therefore misses instead of serving
-// scores calculated with different weights.
-func snapshotCacheKey(info os.FileInfo, data object, requestedPreset, hasEffectivePreset bool) (string, bool) {
-	if info == nil || !info.Mode().IsRegular() {
-		return "", false
-	}
-	presetKey := "none"
-	if requestedPreset {
-		raw, err := json.Marshal(data)
-		if err != nil {
-			return "", false
+func writeFingerprint(b *strings.Builder, value any) {
+	switch v := value.(type) {
+	case object:
+		keys := make([]string, 0, len(v))
+		for k := range v {
+			keys = append(keys, k)
 		}
-		presetKey = fmt.Sprintf("preset:%x", sha256.Sum256(raw))
-	} else if hasEffectivePreset {
-		// SetDomainPreset compiled a preset whose original request is gone.
-		// Do not risk serving a cache built for another preset.
-		return "", false
-	}
-	stamp := fmt.Sprintf("%d-%d", info.ModTime().UnixNano(), info.Size())
-	digest := sha256.Sum256([]byte(fmt.Sprintf("v%d\n%s\n%s", snapshotCacheVersion, stamp, presetKey)))
-	return fmt.Sprintf("%x", digest), true
-}
-
-func (a *App) snapshotCachePath(name string) string {
-	return filepath.Join(a.dataDir, name)
-}
-
-func removeSnapshotCache(dataDir string) error {
-	return errors.Join(
-		removeLocal(filepath.Join(dataDir, snapshotCacheManifestFile)),
-		removeLocal(filepath.Join(dataDir, snapshotCacheFile)),
-	)
-}
-
-// snapshotCacheEntry validates the small cache manifest and the body file
-// without reading the (potentially hundreds of MB) snapshot itself.
-func (a *App) snapshotCacheEntry(key string) (string, int64, bool) {
-	rawManifest, err := os.ReadFile(a.snapshotCachePath(snapshotCacheManifestFile))
-	if err != nil {
-		return "", 0, false
-	}
-	var manifest snapshotCacheManifest
-	if json.Unmarshal(rawManifest, &manifest) != nil || manifest.Key != key || manifest.Size <= 0 {
-		return "", 0, false
-	}
-	cachePath := a.snapshotCachePath(snapshotCacheFile)
-	info, err := os.Stat(cachePath)
-	if err != nil || !info.Mode().IsRegular() || info.Size() != manifest.Size {
-		return "", 0, false
-	}
-	return cachePath, manifest.Size, true
-}
-
-// PrepareSnapshot reports the cache key and starts restoring the Go domain
-// copy without sending the snapshot bytes to the renderer. The renderer can
-// then hydrate instantly from its own structured cache.
-func (a *App) PrepareSnapshot(data object) (object, error) {
-	var requestedPreset *metaPreset
-	var err error
-	if len(data) > 0 {
-		requestedPreset, err = compileMetaPreset(data)
-		if err != nil {
-			return nil, err
+		sort.Strings(keys)
+		b.WriteByte('{')
+		for _, k := range keys {
+			b.WriteString(strconv.Quote(k))
+			b.WriteByte(':')
+			writeFingerprint(b, v[k])
+			b.WriteByte(',')
+		}
+		b.WriteByte('}')
+	case map[string]float64:
+		keys := make([]string, 0, len(v))
+		for k := range v {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		b.WriteByte('{')
+		for _, k := range keys {
+			b.WriteString(strconv.Quote(k))
+			b.WriteByte(':')
+			writeFingerprint(b, v[k])
+			b.WriteByte(',')
+		}
+		b.WriteByte('}')
+	case []any:
+		b.WriteByte('[')
+		for _, item := range v {
+			writeFingerprint(b, item)
+			b.WriteByte(',')
+		}
+		b.WriteByte(']')
+	case string:
+		b.WriteString(strconv.Quote(v))
+	case bool:
+		if v {
+			b.WriteString("1")
+		} else {
+			b.WriteString("0")
+		}
+	case nil:
+		b.WriteString("null")
+	default:
+		if n, ok := domainNumber(v); ok {
+			b.WriteString(strconv.FormatFloat(n, 'g', -1, 64))
+		} else {
+			b.WriteString(strconv.Quote(fmt.Sprint(v)))
 		}
 	}
-	a.mu.Lock()
-	path := a.dataDir + string(os.PathSeparator) + "dump.json"
-	revision := a.dumpRevision
-	preset := a.domainPreset
-	if requestedPreset != nil {
-		preset = requestedPreset
-		a.domainPreset = requestedPreset
-	}
-	a.mu.Unlock()
+}
 
-	info, err := os.Stat(path)
+func readSnapshotPresetHash(path string) (string, error) {
+	db, err := openSQLite(path)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
-	key, cacheable := snapshotCacheKey(info, data, requestedPreset != nil, preset != nil)
-	if !cacheable {
-		return object{"key": "", "hit": false}, nil
+	defer db.Close()
+	var hash string
+	err = db.QueryRow(`SELECT text FROM snapshot_meta WHERE path='__preset_hash'`).Scan(&hash)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
 	}
-	cachePath, _, ok := a.snapshotCacheEntry(key)
-	if !ok {
-		return object{"key": key, "hit": false}, nil
-	}
+	return hash, err
+}
 
+func readSnapshotMetaAndCounts(path string) (object, object, error) {
+	db, err := openSQLite(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer db.Close()
+	rows, err := db.Query(`SELECT path, kind, num, text FROM snapshot_meta`)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	meta := object{}
+	counts := object{"players": 0, "staff": 0, "clubs": 0}
+	for rows.Next() {
+		var path, kind string
+		var num sql.NullFloat64
+		var text sql.NullString
+		if err := rows.Scan(&path, &kind, &num, &text); err != nil {
+			return nil, nil, err
+		}
+		switch {
+		case path == "__complete" || path == "__preset_hash":
+			continue
+		case strings.HasPrefix(path, "__count_"):
+			if num.Valid {
+				counts[strings.TrimPrefix(path, "__count_")] = num.Float64
+			}
+			continue
+		}
+		var value any
+		switch kind {
+		case "bool":
+			value = num.Valid && num.Float64 != 0
+		case "number":
+			if num.Valid {
+				value = num.Float64
+			}
+		case "array_number":
+			if text.Valid {
+				arr := []any{}
+				if text.String != "" {
+					for _, part := range strings.Split(text.String, pathSep) {
+						if n, err := strconv.ParseFloat(part, 64); err == nil {
+							arr = append(arr, n)
+						}
+					}
+				}
+				value = arr
+			}
+		default:
+			if text.Valid {
+				value = text.String
+			}
+		}
+		unflattenSet(meta, path, value)
+	}
+	return meta, counts, rows.Err()
+}
+
+func (a *App) ensureSnapshotPreset(path string, requested *metaPreset, hash string) error {
+	stored, err := readSnapshotPresetHash(path)
+	if err != nil {
+		return errors.New("the saved snapshot database is invalid")
+	}
+	if stored == hash {
+		return nil
+	}
+	dump, err := readSnapshotSQLite(path)
+	if err != nil {
+		return err
+	}
+	adaptScoutDump(dump)
+	enrichDomainClubs(dump)
+	meta := asObject(dump["meta"])
+	players := asRows(dump["players"])
+	staffRows := asRows(dump["staff"])
+	if requested != nil {
+		ctx := newDomainEnrichmentContext(meta)
+		ctx.cacheExpirations(players, staffRows)
+		enrichDomainRows(players, func(player object) { enrichPlayerWithContext(player, requested, ctx) })
+		enrichDomainRows(staffRows, func(staff object) { enrichStaffWithContext(staff, ctx) })
+	}
+	return writeSnapshotSQLite(path, dump, hash)
+}
+
+func (a *App) startDomainRestore(path, key string, revision uint64) {
 	a.mu.Lock()
 	if a.dumpRevision != revision {
 		a.mu.Unlock()
-		return object{"key": key, "hit": false}, nil
-	}
-	if a.domainSnapshot != nil && a.domainKey == key {
-		a.mu.Unlock()
-		return object{"key": key, "hit": true}, nil
-	}
-	if a.domainSnapshot == nil && a.domainRestore != nil && a.domainRestoreKey == key {
-		a.mu.Unlock()
-		return object{"key": key, "hit": true}, nil
-	}
-	done := make(chan struct{})
-	a.domainSnapshot = nil
-	a.domainPlayers = nil
-	a.domainHistory = nil
-	a.domainKey = ""
-	a.domainRestore = done
-	a.domainRestoreKey = key
-	a.mu.Unlock()
-
-	go a.restoreSnapshotCacheFile(cachePath, key, revision, done)
-	return object{"key": key, "hit": true}, nil
-}
-
-func (a *App) restoreSnapshotCacheFile(path, key string, revision uint64, done chan struct{}) {
-	encoded, err := os.ReadFile(path)
-	if err != nil {
-		a.mu.Lock()
-		if a.domainRestore == done {
-			a.domainRestore = nil
-			a.domainRestoreKey = ""
-		}
-		a.mu.Unlock()
-		close(done)
 		return
 	}
-	a.restoreSnapshotCache(encoded, key, revision, done)
-}
-
-// cachedSnapshotBytes returns the precomputed response for the current dump
-// and preset. Reading the cache skips decoding, enriching and re-encoding the
-// raw snapshot; the Go domain copy is restored in the background.
-func (a *App) cachedSnapshotBytes(key string, revision uint64) ([]byte, bool) {
-	cachePath, size, ok := a.snapshotCacheEntry(key)
-	if !ok {
-		return nil, false
-	}
-	encoded, err := os.ReadFile(cachePath)
-	if err != nil || int64(len(encoded)) != size {
-		return nil, false
-	}
-
-	a.mu.Lock()
-	if a.dumpRevision != revision {
-		a.mu.Unlock()
-		return nil, false
-	}
 	if a.domainSnapshot != nil && a.domainKey == key {
 		a.mu.Unlock()
-		return encoded, true
+		return
 	}
 	if a.domainSnapshot == nil && a.domainRestore != nil && a.domainRestoreKey == key {
 		a.mu.Unlock()
-		return encoded, true
+		return
 	}
 	done := make(chan struct{})
 	a.domainSnapshot = nil
@@ -189,16 +197,18 @@ func (a *App) cachedSnapshotBytes(key string, revision uint64) ([]byte, bool) {
 	a.domainRestore = done
 	a.domainRestoreKey = key
 	a.mu.Unlock()
-
-	go a.restoreSnapshotCache(encoded, key, revision, done)
-	return encoded, true
+	go a.restoreDomainSnapshot(path, key, revision, done)
 }
 
-func (a *App) restoreSnapshotCache(encoded []byte, key string, revision uint64, done chan struct{}) {
-	var dump object
-	err := fastjson.Unmarshal(encoded, &dump)
-	if err == nil && (dump["complete"] != true || !truthy(asObject(dump["meta"])["generated"])) {
-		err = errors.New("the cached snapshot is incomplete")
+func (a *App) restoreDomainSnapshot(path, key string, revision uint64, done chan struct{}) {
+	dump, err := readSnapshotSQLite(path)
+	if err == nil {
+		for _, player := range asRows(dump["players"]) {
+			if domain := asObject(player["_domain"]); domain != nil {
+				domain["growth"] = nil
+				domain["valueBefore"] = nil
+			}
+		}
 	}
 	a.mu.Lock()
 	if err == nil && a.domainRestore == done && a.dumpRevision == revision {
@@ -215,16 +225,61 @@ func (a *App) restoreSnapshotCache(encoded []byte, key string, revision uint64, 
 	close(done)
 }
 
-func (a *App) writeSnapshotCache(key string, encoded []byte) error {
-	manifest, err := json.Marshal(snapshotCacheManifest{Key: key, Size: int64(len(encoded))})
+// PrepareSnapshot opens the tabular snapshot database and starts loading the Go
+// working copy in the background. It returns only small metadata to the UI.
+func (a *App) PrepareSnapshot(data object) (object, error) {
+	var requested *metaPreset
+	var err error
+	if len(data) > 0 {
+		requested, err = compileMetaPreset(data)
+		if err != nil {
+			return nil, err
+		}
+	}
+	hash := ""
+	if len(data) > 0 {
+		hash = snapshotPresetFingerprint(data)
+	}
+	a.mu.Lock()
+	path := a.snapshotPath()
+	revision := a.dumpRevision
+	if requested != nil {
+		a.domainPreset = requested
+		a.domainPresetHash = hash
+	}
+	a.mu.Unlock()
+	if _, err := os.Stat(path); err != nil {
+		return nil, err
+	}
+	if err := a.ensureSnapshotPreset(path, requested, hash); err != nil {
+		return nil, err
+	}
+	meta, counts, err := readSnapshotMetaAndCounts(path)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	// The cache body must exist before the manifest points to it.
-	if err := writeLocal(a.snapshotCachePath(snapshotCacheFile), encoded); err != nil {
-		return err
+	// Older snapshots built before real club catalogs populated IDs need one
+	// automatic repair so features like Get Interest can resolve myClubId.
+	if asFloat(meta["myClubId"]) <= 0 && stringValue(meta["myClub"]) != "" {
+		if dump, repairErr := readSnapshotSQLite(path); repairErr == nil {
+			adaptScoutDump(dump)
+			if writeErr := writeSnapshotSQLite(path, dump, hash); writeErr == nil {
+				meta, counts, err = readSnapshotMetaAndCounts(path)
+				if err != nil {
+					return nil, err
+				}
+			}
+		}
 	}
-	return writeLocal(a.snapshotCachePath(snapshotCacheManifestFile), manifest)
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	key := fmt.Sprintf("%d-%d", info.ModTime().UnixNano(), info.Size())
+	a.startDomainRestore(path, key, revision)
+	return object{
+		"key": key, "hit": true, "meta": meta, "counts": counts,
+	}, nil
 }
 
 // waitDomainRestore waits only when a background cache restore is pending.
@@ -241,8 +296,8 @@ func (a *App) waitDomainRestore() {
 	}
 }
 
-// waitDomainSnapshot waits for a pending cache restore and reports whether a
-// snapshot is actually available.
+// waitDomainSnapshot waits for a pending restore and reports whether a snapshot
+// is actually available.
 func (a *App) waitDomainSnapshot() error {
 	a.waitDomainRestore()
 	a.mu.Lock()

@@ -1,4 +1,4 @@
-{
+export const developmentData = {
   "positions": {
     "GK": "GK",
     "DR": "FB",
@@ -393,4 +393,4 @@
       ]
     }
   }
-}
+};

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text;
 using FM.UI;
 
 namespace LazyFM27.ReaderApp;
@@ -86,18 +87,19 @@ internal static class SnapshotCapture
         try
         {
             Directory.CreateDirectory(OutDir);
-            string errField = error == null ? "" : $",\"error\":\"{JsonEscape(error)}\"";
-            string progField = progress < 0 ? "" :
-                ",\"progress\":" + System.Math.Clamp(progress, 0, 1).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
-            string phaseField = $",\"phase\":\"{JsonEscape(CurrentPhase)}\"";
-            // tmp + move: WriteAllText truncates in place, which let the app read a half-
-            // written status file (one missed poll tick). Move on one volume is atomic.
-            // Per-PID name: two readers must not fight over one temp file while Electron
-            // is polling status.json.
-            string sf = Path.Combine(OutDir, "status.json");
+            var lines = new StringBuilder();
+            lines.Append("state=").Append(state).Append('\n');
+            lines.Append("players=").Append(players).Append('\n');
+            lines.Append("staff=").Append(staff).Append('\n');
+            lines.Append("at=").Append(DateTime.Now.ToString("s")).Append('\n');
+            lines.Append("phase=").Append(TextEscape(CurrentPhase)).Append('\n');
+            if (progress >= 0)
+                lines.Append("progress=").Append(System.Math.Clamp(progress, 0, 1).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)).Append('\n');
+            if (error != null)
+                lines.Append("error=").Append(TextEscape(error)).Append('\n');
+            string sf = Path.Combine(OutDir, "status.txt");
             string tmp = Path.Combine(OutDir, $"status.{Environment.ProcessId}.tmp");
-            File.WriteAllText(tmp,
-                $"{{\"state\":\"{state}\",\"players\":{players},\"staff\":{staff},\"at\":\"{DateTime.Now:s}\"{phaseField}{progField}{errField}}}");
+            File.WriteAllText(tmp, lines.ToString());
             File.Move(tmp, sf, true);
         }
         catch { }
@@ -131,19 +133,18 @@ internal static class SnapshotCapture
     }
 
     // Neutralize other control characters (< 0x20) too: an exception message with such
-    // a character would otherwise make status.json invalid exactly when an error was due.
-    private static string JsonEscape(string s)
+    // a character would otherwise make status.txt invalid exactly when an error was due.
+    private static string TextEscape(string s)
     {
-        s = (s ?? "").Replace("\\", "\\\\").Replace("\"", "\\\"");
-        return new string(s.Select(c => c < ' ' ? ' ' : c).ToArray());
+        return new string((s ?? "").Select(c => c == '\n' || c == '\r' || c < ' ' ? ' ' : c).ToArray());
     }
 
     // 0xFFFFFFFF is FM's "not set" sentinel -> unknown (-1). Otherwise the value.
     private static long Money(uint v) => v == 0xFFFFFFFF ? -1 : v;
     // Market-value field (pl+0x234): besides 0xFFFFFFFF, FM uses 300,000,000 as "unset".
     private static long MoneyVal(uint v) => (v == 0xFFFFFFFF || v == 300_000_000u) ? -1 : v;
-    // JSON: negative (unknown) -> null, otherwise a number.
-    private static void Money(JsonBuffer j, string key, long v) { if (v < 0) j.Null4(key); else j.Prop(key, v); }
+    // Number mapping: negative (unknown) -> null, otherwise a number.
+    private static void Money(SnapshotBuffer j, string key, long v) { if (v < 0) j.Null4(key); else j.Prop(key, v); }
 
     private static long MinimumFeeReleaseClause(ProcessMemory m, ulong contract)
     {
@@ -305,9 +306,9 @@ internal static class SnapshotCapture
         {
             // game_plugin.dll (the native database) only loads during FM startup.
             // A dump in that window is guaranteed empty — it used to overwrite a
-            // good dump.json with an empty one (issue #7). Now: stop and leave the
+            // good scan.bin with an empty one (issue #7). Now: stop and leave the
             // existing dump untouched.
-            ScanLog.Error("game_plugin.dll not loaded — dump stopped, existing dump.json kept.");
+            ScanLog.Error("game_plugin.dll not loaded — dump stopped, existing scan.bin kept.");
             WriteError("Football Manager has not loaded its database yet. Open a saved game, then scan again from LazyFM27.");
             return DumpResult.Failed;
         }
@@ -922,7 +923,7 @@ internal static class SnapshotCapture
         ScanLog.Info($"Player/staff deduplication: raw staff {DiagStaffRaw}, also players {DiagStaffAlsoPlayer}, net staff {staff.Count}.");
 
         ScanLog.Info($"Found: {players.Count} players, {staff.Count} staff " +
-                           $"({candidates:N0} candidates, {sw.ElapsedMilliseconds} ms). Writing JSON…");
+                           $"({candidates:N0} candidates, {sw.ElapsedMilliseconds} ms). Writing snapshot…");
 
         if (players.Count < MinTrustedPlayers || staff.Count == 0 || clubCatalog.Count == 0)
         {
@@ -939,9 +940,9 @@ internal static class SnapshotCapture
         LazyFM27.PlayingTimeHappiness.CaptureForScan(squad.Select(p => p.DatabaseIndex), levelReader);
         foreach (var p in squad) p.NativePlayingTime = levelReader != null;
         SetPhase("Writing scouting snapshot", 0.90);
-        WriteJson(players.Values, staff.Values, clubCatalog);
+        WriteSnapshot(players.Values, staff.Values, clubCatalog);
         PersonSignatureRva = heapSweep ? null : checked((int)(signatureTable.Match - mem.GpBase));
-        Phase("Writing JSON");
+        Phase("Writing snapshot");
         ScanLog.Info($"Done in {sw.ElapsedMilliseconds} ms. Files in {OutDir}. " +
                            "Open the LazyFM27 web app and click Refresh.");
         CurrentPhase = "Complete";
@@ -1727,18 +1728,18 @@ internal static class SnapshotCapture
     }
 
     // ---------- output ----------
-    private static void WriteJson(
+    private static void WriteSnapshot(
         IEnumerable<PersonRecord> players,
         IEnumerable<PersonRecord> staff,
         IEnumerable<ClubRecord> clubs)
     {
-        // Atomic: write to dump.json.tmp first, then move it over dump.json only after
-        // a successful Close. The web app may read dump.json at any moment;
+        // Atomic: write to scan.bin.tmp first, then move it over scan.bin only after
+        // a successful Close. The web app may read scan.bin at any moment;
         // without this, a half-written file could silently load as a partial player list
         // (or the read could race with the write).
-        string path = Path.Combine(OutDir, "dump.json");
+        string path = Path.Combine(OutDir, "scan.bin");
         string tmp = path + ".tmp";
-        using var j = new JsonBuffer(tmp);   // 'using': the tmp handle closes even on a write error
+        using var j = new SnapshotBuffer(tmp);   // 'using': the tmp handle closes even on a write error
         j.BeginObj();
         j.Key("meta"); j.BeginObj();
         j.Prop("generated", DateTime.Now.ToString("s"));
@@ -1786,11 +1787,11 @@ internal static class SnapshotCapture
         int pcnt = players is ICollection<PersonRecord> pc2 ? pc2.Count : 0;
         int scnt = staff is ICollection<PersonRecord> sc2 ? sc2.Count : 0;
         j.Key("players"); j.BeginArr();
-        foreach (var p in players) { WritePerson(j, p, true); WriteJsonProgress(++written, total, pcnt, scnt); }
+        foreach (var p in players) { WritePerson(j, p, true); WriteSnapshotProgress(++written, total, pcnt, scnt); }
         j.EndArr();
 
         j.Key("staff"); j.BeginArr();
-        foreach (var p in staff) { WritePerson(j, p, false); WriteJsonProgress(++written, total, pcnt, scnt); }
+        foreach (var p in staff) { WritePerson(j, p, false); WriteSnapshotProgress(++written, total, pcnt, scnt); }
         j.EndArr();
 
         j.Key("clubs"); j.BeginArr();
@@ -1802,7 +1803,7 @@ internal static class SnapshotCapture
         ReplaceWithRetry(tmp, path);
     }
 
-    // File.Move over an existing dump.json fails on Windows with "Access to the path is
+    // File.Move over an existing scan.bin fails on Windows with "Access to the path is
     // denied." while another process holds the target open: the app still streaming the
     // previous dump (100+ MB) to the browser, or an antivirus checking the fresh tmp
     // file (issue #38). Both are temporary: retry for about 15 s with growing pauses.
@@ -1830,15 +1831,15 @@ internal static class SnapshotCapture
         }
     }
 
-    // Use the real counts: the earlier 0,0 made the counters in status.json flip back
+    // Use the real counts: the earlier 0,0 made the counters in status.txt flip back
     // to zero during the write phase.
-    private static void WriteJsonProgress(int written, int total, int players, int staff)
+    private static void WriteSnapshotProgress(int written, int total, int players, int staff)
     {
         if (total > 0 && written % 8192 == 0)
             WriteStatus("scanning", players, staff, null, 0.90 + 0.10 * written / total);
     }
 
-    private static void WritePerson(JsonBuffer j, PersonRecord p, bool isPlayer)
+    private static void WritePerson(SnapshotBuffer j, PersonRecord p, bool isPlayer)
     {
         j.BeginObj();
         j.Prop("id", p.Uid);
@@ -1945,7 +1946,7 @@ internal static class SnapshotCapture
         j.EndObj();
     }
 
-    private static void WriteClub(JsonBuffer j, ClubRecord club)
+    private static void WriteClub(SnapshotBuffer j, ClubRecord club)
     {
         j.BeginObj();
         j.Prop("id", (long)club.Id);

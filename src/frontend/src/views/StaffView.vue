@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
-import { state } from '../stores/state';
+import { state, remoteTableEnabled, remoteRowsRequest, remoteRowsKey } from '../stores/state';
 import DataTable from '../components/DataTable.vue';
+import RemoteRowsTable from '../components/RemoteRowsTable.vue';
 import type { Column } from '../components/DataTable.vue';
 import FilterSidebar from '../components/FilterSidebar.vue';
 import FilterChips from '../components/FilterChips.vue';
@@ -71,6 +72,9 @@ const columns: Column[] = [
 
 const rows = computed<any[]>((previous) => state.mode === 'staff' ? state.filtered : previous ?? []);
 const selectedIds = ref<Set<number>>(new Set());
+const remote = remoteTableEnabled();
+const remoteRequest = computed(() => remoteRowsRequest('staff'));
+const remoteKey = computed(() => remoteRowsKey('staff'));
 </script>
 
 <template>
@@ -79,17 +83,32 @@ const selectedIds = ref<Set<number>>(new Set());
       <FilterSidebar mode="staff" class="min-h-0 flex-1" />
     </div>
     <div class="flex min-h-0 min-w-0 flex-1 flex-col gap-2">
-      <EmptyState v-if="!rows.length" message="No staff match these filters." />
-      <DataTable
-        v-else
+      <RemoteRowsTable
+        v-if="remote"
         :columns="columns"
-        :rows="rows"
+        :request="remoteRequest"
+        :query-key="remoteKey"
+        total-key="staff"
         storage-key="staff"
         population="staff"
+        empty-text="No staff match these filters."
         selectable
         :selected-ids="selectedIds"
         @update:selected-ids="selectedIds = $event"
       />
+      <template v-else>
+        <EmptyState v-if="!rows.length" message="No staff match these filters." />
+        <DataTable
+          v-else
+          :columns="columns"
+          :rows="rows"
+          storage-key="staff"
+          population="staff"
+          selectable
+          :selected-ids="selectedIds"
+          @update:selected-ids="selectedIds = $event"
+        />
+      </template>
     </div>
   </section>
 </template>

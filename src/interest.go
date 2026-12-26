@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"strconv"
+	"strings"
 )
 
 func interestClub(snapshot object, name string) uint32 {
@@ -18,7 +19,7 @@ func interestClub(snapshot object, name string) uint32 {
 	}
 	var found uint32
 	for _, team := range asRows(snapshot["clubs"]) {
-		if stringValue(team["name"]) != name || truthy(team["_fm27Synthetic"]) {
+		if !strings.EqualFold(strings.TrimSpace(stringValue(team["name"])), strings.TrimSpace(name)) || truthy(team["_fm27Synthetic"]) {
 			continue
 		}
 		id := uint32(asFloat(team["id"]))
@@ -27,7 +28,30 @@ func interestClub(snapshot object, name string) uint32 {
 		}
 		found = id
 	}
-	return found
+	if found != 0 {
+		return found
+	}
+	// Last resort for snapshots created before club IDs were adapted: infer the
+	// manager's club from the most common linked player club ID.
+	var bestID uint32
+	bestCount := 0
+	counts := map[uint32]int{}
+	wanted := strings.ToLower(strings.TrimSpace(name))
+	for _, player := range asRows(snapshot["players"]) {
+		if strings.ToLower(strings.TrimSpace(stringValue(player["club"]))) != wanted {
+			continue
+		}
+		id := uint32(asFloat(player["clubId"]))
+		if id != 0 {
+			counts[id]++
+		}
+	}
+	for id, count := range counts {
+		if count > bestCount || (count == bestCount && bestID != 0 && id < bestID) {
+			bestID, bestCount = id, count
+		}
+	}
+	return bestID
 }
 
 func (a *App) CheckInterest(ids []uint32, club string) (object, error) {

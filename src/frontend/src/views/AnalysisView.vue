@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import UiButton from '../components/ui/UiButton.vue';
+import UiCheckbox from '../components/ui/UiCheckbox.vue';
 import UiInput from '../components/ui/UiInput.vue';
 import { computed, ref, watch } from 'vue';
 import { activeWatch } from '../lib/activeWatch';
@@ -18,7 +19,7 @@ import { squadLineupPositions } from '../lib/squad-lineups';
 import { fmtMoney, fmtWage, fmtDate } from '../lib/format';
 import { fmtPlayingTime } from '../lib/playing-time';
 import {
-  caGrowth, clubLabel, divisionLabel, footLabel, fmtMeta, getAge, isEu, metaPaScore, metaScore,
+  caGrowth, clubLabel, divisionLabel, footLabel, fmtMeta, getAge, isEu, isOnLoan, metaPaScore, metaScore,
   natsLabel, positionLabel, statusFlags, valueBefore,
 } from '../lib/models';
 import { metricValueColorClass, type RankedMetric } from '../lib/rankings';
@@ -38,6 +39,8 @@ const squad = computed<Player[]>(() =>
     : [],
 );
 const squadIds = computed(() => new Set(squad.value.map((p) => p.id)));
+const visibleSquad = computed(() =>
+  state.anHideLoan ? squad.value.filter((player) => !isOnLoan(player)) : squad.value);
 const shortlistIds = computed<Set<unknown>>(() => {
   const value = state.shortlist as unknown;
   return value instanceof Set ? value : new Set(Array.isArray(value) ? value : []);
@@ -46,10 +49,52 @@ const shortlist = computed<Player[]>(() =>
   (state.players || []).filter((p) =>
     shortlistIds.value.has(p.id) &&
     !squadIds.value.has(p.id) &&
+    !(state.anHideLoan && isOnLoan(p)) &&
     Number(p.gender || 0) === analysisGenderCode.value,
   ),
 );
-const allPlayerIds = computed(() => (state.players || []).map((player) => player.id));
+const allPlayerIds = computed<number[] | null>(() => useGoAnalysis.value ? null : (state.players || []).map((player) => player.id));
+const remotePlayers = ref<Record<string, any>>({});
+const remotePlayerRequests = new Set<string>();
+async function ensureRemotePlayers(ids: Iterable<unknown>): Promise<void> {
+  if (!useGoAnalysis.value || !window.api?.playersById) return;
+  const want: string[] = [];
+  for (const raw of ids) {
+    if (raw == null) continue;
+    const id = String(raw);
+    if (!id || remotePlayers.value[id] || remotePlayerRequests.has(id)) continue;
+    remotePlayerRequests.add(id);
+    want.push(id);
+  }
+  if (!want.length) return;
+  try {
+    const patch = await window.api.playersById(want);
+    if (patch && typeof patch === 'object') remotePlayers.value = { ...remotePlayers.value, ...patch };
+  } catch {
+    /* Missing extra rows only hide non-critical analytics rows. */
+  } finally {
+    for (const id of want) remotePlayerRequests.delete(id);
+  }
+}
+function collectResultIds(value: unknown, out: Set<unknown>, depth = 0, inArray = false): void {
+  if (depth > 8 || value == null) return;
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      if (typeof item === 'number' || typeof item === 'string') {
+        if (/^\d+$/.test(String(item))) out.add(item);
+      } else if (item && typeof item === 'object') collectResultIds(item, out, depth + 1, true);
+    }
+    return;
+  }
+  if (typeof value === 'object') {
+    for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+      if (key === 'stats' || key === 'summary' || key === 'scores' || key === 'positionOrder') continue;
+      if ((key === 'playerId' || key === 'id') && (typeof item === 'number' || typeof item === 'string')) {
+        if (/^\d+$/.test(String(item))) out.add(item);
+      } else collectResultIds(item, out, depth + 1, false);
+    }
+  }
+}
 
 const cardGroups = computed(() => selectedTeamGroups(state.anTeamFilter));
 const compareGroups = computed(() => selectedTeamGroups(state.vsTeamFilter));
@@ -91,6 +136,7 @@ activeWatch(watch(
       groups: [...cardGroups.value],
     formation: formation.value,
     threshold: threshold.value,
+    hideLoan: state.anHideLoan,
     sort: cardSortState(),
     go: useGoAnalysis.value,
   }),
@@ -105,6 +151,9 @@ activeWatch(watch(
       const result = await window.api.calculateSquadAnalysis(request);
       if (revision === analysisRevision) {
         goAnalysis.value = result;
+        const wanted = new Set<unknown>();
+        collectResultIds(result, wanted);
+        void ensureRemotePlayers(wanted);
         const order = Array.isArray(result?.positionOrder) ? result.positionOrder : [];
         if (order.length !== goPositionOrder.value.length ||
           order.some((position: unknown, index: number) => position !== goPositionOrder.value[index])) {
@@ -126,16 +175,16 @@ function metricColor(key: string, value: number | null | undefined, position?: s
   return metricValueColorClass(key as RankedMetric, value, 'players', position);
 }
 
-const playersById = computed(() =>
-  rowsById(state.players),
-);
+const playersById = computed(() => useGoAnalysis.value
+  ? new Map(Object.entries(remotePlayers.value))
+  : rowsById(state.players));
 const filteredSquad = computed(() => {
   if (useGoAnalysis.value) {
     const ids = goAnalysis.value?.filteredIds;
     if (!Array.isArray(ids)) return [];
     return ids.map((id: number | string) => playersById.value.get(String(id))).filter((p): p is Player => !!p);
   }
-  return squad.value.filter((p) => cardGroups.value.has(squadTeamGroup(p, state.meta) || ''));
+  return visibleSquad.value.filter((p) => cardGroups.value.has(squadTeamGroup(p, state.meta) || ''));
 });
 const summary = computed(() => {
   const remote = goAnalysis.value?.summary;
@@ -168,7 +217,7 @@ const positionCards = computed(() =>
         .filter((p: Player | undefined): p is Player => !!p);
       stats = new Map(metrics.map((metric) => [metric.key, remote?.stats?.[metric.key] ?? null]));
     } else {
-      players = playersByExactPosition(squad.value, [pos], threshold.value, cardGroups.value).get(pos) || [];
+      players = playersByExactPosition(visibleSquad.value, [pos], threshold.value, cardGroups.value).get(pos) || [];
       stats = new Map(metrics.map((metric) => [metric.key, metricStats(players, metric.get)]));
     }
     return { pos, players, metrics, stats };
@@ -489,7 +538,7 @@ function reorderColumn(from: string, to: string): void {
   state.vsColCfg = { order, hidden: configured?.hidden || [] } as never;
 }
 
-const compareSquad = computed(() => squad.value.filter((p) => compareGroups.value.has(squadTeamGroup(p, state.meta) || '')));
+const compareSquad = computed(() => visibleSquad.value.filter((p) => compareGroups.value.has(squadTeamGroup(p, state.meta) || '')));
 const compareShortlist = computed(() => shortlist.value);
 function eligible(players: Player[], pos: string): Player[] {
   return players.filter((p) => meetsProficiency(p, pos, compareThreshold.value));
@@ -506,6 +555,7 @@ activeWatch(watch(
     groups: [...compareGroups.value],
     positions: positions.value,
     threshold: compareThreshold.value,
+    hideLoan: state.anHideLoan,
       sources: {
         club: { ids: allPlayerIds.value, club: myClub.value },
         shortlist: { ids: [...shortlistIds.value], club: myClub.value },
@@ -526,7 +576,12 @@ activeWatch(watch(
     if (!request.go || !window.api?.calculateComparisonRows) return;
     try {
       const result = await window.api.calculateComparisonRows(request);
-      if (revision === comparisonRevision) goComparisonRows.value = result;
+      if (revision === comparisonRevision) {
+        goComparisonRows.value = result;
+        const wanted = new Set<unknown>();
+        collectResultIds(result, wanted);
+        void ensureRemotePlayers(wanted);
+      }
     } catch {
       if (revision === comparisonRevision) goComparisonRows.value = null;
     }
@@ -568,6 +623,10 @@ function openPlayer(player: Player): void {
         </div>
         <TacticSelect v-model="state.bestXiFormation" aria-label="Analysis tactic" />
         <TeamGroupFilters v-model="state.anTeamFilter" />
+        <label class="inline-flex cursor-pointer items-center gap-2 text-xs text-slate-300">
+          <UiCheckbox v-model="state.anHideLoan" aria-label="Hide on loan" />
+          Hide on loan
+        </label>
         <label class="inline-flex items-center gap-2 text-xs text-slate-400">
           Min proficiency
            <UiInput v-model.number="state.anProfThreshold" type="number" min="1" max="20" step="1"

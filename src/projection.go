@@ -1,20 +1,6 @@
 package main
 
-import (
-	_ "embed"
-	"encoding/json"
-	"math"
-)
-
-//go:embed frontend/src/lib/growth.json
-var growthData []byte
-var growthProfiles map[string]map[string][]float64
-
-func init() {
-	if err := json.Unmarshal(growthData, &growthProfiles); err != nil {
-		panic(err)
-	}
-}
+import "math"
 
 var projectionGroupByPosition = map[string]string{
 	"GK": "GK", "SW": "DC", "DC": "DC", "DL": "FB", "DR": "FB",

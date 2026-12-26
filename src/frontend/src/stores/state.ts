@@ -5,8 +5,6 @@ import { markRaw, reactive, shallowRef, toRaw, watch } from 'vue';
 import { interestLevels, trialLabel } from '../lib/interest';
 import { squadTeamGroup } from '../lib/my-player';
 import { selectedNations } from '../lib/nationGroups';
-import { api, onDumpChunk, onDumpEnd } from '../lib/bridge';
-import { adaptFmfDump, normalizeShortlistIds } from '../lib/parse-core.js';
 import { playingTimeScore } from '../lib/playing-time';
 import { NON_CONTRACT } from '../lib/contractTypes';
 import {
@@ -82,6 +80,15 @@ function swrite(key: string, value: unknown): void {
   } catch {
     /* storage may be unavailable */
   }
+}
+
+function normalizeShortlistIds(values: Iterable<unknown>): Set<number> {
+  return new Set(
+    [...(values || [])]
+      .map(Number)
+      .filter(Number.isSafeInteger)
+      .filter((id) => id > 0 && id <= 0xffffffff),
+  );
 }
 
 function swriteRaw(key: string, value: string): void {
@@ -313,6 +320,11 @@ export const state = reactive({
   clubs: [] as any[],
   meta: {} as Record<string, any>,
   filtered: [] as any[],
+  playerCount: 0,
+  staffCount: 0,
+  clubCount: 0,
+  queryVersion: 0,
+  remoteTotals: { players: 0, staff: 0, shortlist: 0, myplayer: 0 } as Record<string, number>,
 
   // Development history baseline for the Growth / Value-before columns.
   hist: null as null | {
@@ -361,7 +373,9 @@ export const state = reactive({
   xiTeamFilter: jarr<string>('fm27ms_xi_team_filter', ['first']),
   xiProfThreshold: intInRange('fm27ms_xi_prof_threshold', 15, 1, 20),
   xiIgnored: ids('fm27ms_xi_ignored'),
+  xiHideLoan: sread('fm27ms_xi_hide_loan', 'false') === 'true',
   anTeamFilter: jarr<string>('fm27ms_an_team_filter', ['first']),
+  anHideLoan: sread('fm27ms_an_hide_loan', 'false') === 'true',
   anGender: sread('fm27ms_an_gender', '') as '' | 'men' | 'women',
   anProfThreshold: intInRange('fm27ms_an_prof_threshold', 15, 1, 20),
   anCardSort: jobj('fm27ms_an_card_sort', { key: 'ca', dir: -1 }),
@@ -493,10 +507,18 @@ function sortValue(p: any, key: string): number | string | null {
   }
 }
 
-/** Write the shortlist set to localStorage. */
+/** Write the shortlist set to app.sqlite on desktop, localStorage on legacy hosts. */
 export function saveShortlist(): void {
-  swrite('fm27ms_shortlist', [...state.shortlist]);
-  if (state.mode === 'shortlist' || state.filters.shortlistOnly) applyFilters();
+  if (window.api?.host === 'wails' && window.api.saveShortlist) {
+    void window.api.saveShortlist([...state.shortlist]).catch(() => undefined);
+  } else {
+    swrite('fm27ms_shortlist', [...state.shortlist]);
+  }
+  if (window.api?.host === 'wails' && window.api.queryRows) {
+    applyFilters();
+  } else if (state.mode === 'shortlist' || state.filters.shortlistOnly) {
+    applyFilters();
+  }
 }
 
 /** Restore the active player/staff filter set to its initial values. */
@@ -513,6 +535,8 @@ export function persist(): void {
   swrite('fm27ms_xi_team_filter', [...state.xiTeamFilter]);
   swrite('fm27ms_xi_prof_threshold', state.xiProfThreshold);
   swrite('fm27ms_xi_ignored', [...state.xiIgnored]);
+  swrite("fm27ms_xi_hide_loan", state.xiHideLoan);
+  swrite("fm27ms_an_hide_loan", state.anHideLoan);
   swriteRaw('fm27ms_xi_formation', state.bestXiFormation);
   swrite('fm27ms_xi_custom_formations', state.xiCustomFormations);
   swrite('fm27ms_an_team_filter', [...state.anTeamFilter]);
@@ -533,12 +557,14 @@ watch(
     [...state.myPlayerTeamFilter].join(','),
     [...state.xiTeamFilter].join(','),
     state.xiProfThreshold,
+    state.xiHideLoan,
     [...state.xiIgnored].join(','),
     state.bestXiFormation,
     JSON.stringify(state.xiCustomFormations),
     [...state.anTeamFilter].join(','),
     state.anGender,
     state.anProfThreshold,
+    state.anHideLoan,
     JSON.stringify(state.anCardSort),
     [...state.vsTeamFilter].join(','),
     state.vsProfThreshold,
@@ -553,16 +579,67 @@ watch(
 
 export function refreshPresetViews(): void {
   if (!state.dataReady) return;
-  // Rows are markRaw. A shallow list replacement wakes cached squad views
-  // and invalidates row-based rankings without duplicating player objects.
+  if (window.api?.host === 'wails' && window.api.queryRows) {
+    state.queryVersion++;
+    const selectedId = state.selected?.id;
+    if (selectedId != null && window.api.playersById) {
+      void window.api.playersById([selectedId]).then((rows) => {
+        const next = rows?.[String(selectedId)];
+        if (next && String(state.selected?.id) === String(selectedId)) state.selected = next;
+      }).catch(() => undefined);
+    }
+    if (FILTER_TAB_MODES.has(state.mode) && state.mode !== 'staff') applyFilters();
+    return;
+  }
+  // Legacy/full-array hosts: a shallow list replacement wakes cached squad views.
   state.players = markRaw(state.players.slice());
   if (FILTER_TAB_MODES.has(state.mode) && state.mode !== 'staff') applyFilters();
 }
 
-/** Filter and sort the active row set. No DOM access: views render `state.filtered`. */
+export function remoteTableEnabled(): boolean {
+  return window.api?.host === 'wails' && !!window.api?.queryRows;
+}
+
+/** Build the plain request object sent to the SQLite/Go window query. */
+export function remoteRowsRequest(mode: string): Record<string, any> {
+  const raw = state.filters;
+  const filters = {
+    ...raw,
+    pos: [...raw.pos],
+    contractTypes: [...raw.contractTypes],
+    advF: raw.advF.map((item: any) => ({ ...item })),
+    advStaffF: Array.isArray(raw.advStaffF) ? raw.advStaffF.map((item: any) => ({ ...item })) : [],
+  };
+  const trials: Record<string, any> = {};
+  for (const [id, value] of state.interestTrials) trials[String(id)] = { ...value };
+  return {
+    mode,
+    filters,
+    sortKey: state.sortKey,
+    sortDir: state.sortDir,
+    secondarySorts: state.secondarySorts.map((rule) => ({ key: rule.key, dir: rule.dir })),
+    metaViewPos: state.metaViewPos || '',
+    genderPreference: state.genderPreference,
+    hideCapa: state.hideCapa,
+    myPlayerTeamFilter: [...state.myPlayerTeamFilter],
+    shortlist: [...state.shortlist],
+    interestTrials: trials,
+    interestKind: state.interestKind,
+  };
+}
+
+export function remoteRowsKey(mode: string): string {
+  return `${mode}:${state.queryVersion}:${state.sortKey}:${state.sortDir}:${JSON.stringify(state.secondarySorts)}:${state.metaViewPos || ''}:${state.genderPreference}:${state.hideCapa}:${state.myPlayerTeamFilter.join(',')}`;
+}
+
+/** Filter and sort the active row set. On desktop this bumps a remote query version. */
 export function applyFilters(): void {
   if (window.api?.host !== 'wails') {
     applyFiltersNow();
+    return;
+  }
+  if (window.api.queryRows) {
+    state.queryVersion++;
     return;
   }
   if (domainFilterScheduled) return;
@@ -824,6 +901,10 @@ export function resetData(): void {
   state.clubs = [];
   state.meta = {};
   state.filtered = [];
+  state.playerCount = 0;
+  state.staffCount = 0;
+  state.clubCount = 0;
+  state.remoteTotals = { players: 0, staff: 0, shortlist: 0, myplayer: 0 };
   state.hist = null;
   state.selected = null;
   state.shortlist = new Set<number>();
@@ -859,6 +940,26 @@ export function loadHistory(): Promise<void> {
 }
 
 async function loadHistoryInternal(saveName: string, manager: string, current: () => boolean): Promise<void> {
+  if (window.api?.host === 'wails' && window.api.syncSnapshotHistory) {
+    try {
+      const result = await window.api.syncSnapshotHistory!({
+        saveName,
+        manager,
+        period: state.histPeriod,
+        gameDate: state.meta.gameDate || null,
+      });
+      if (!current()) return;
+      state.hist = {
+        map: new Map(),
+        dates: Array.isArray(result?.dates) ? result.dates : [],
+        refIdx: Number(result?.refIdx) || 0,
+      };
+    } catch {
+      if (!current()) return;
+      state.hist = null;
+    }
+    return;
+  }
   if (!window.api?.historyDeltas || !state.meta.manager) {
     state.hist = null;
     await syncDomainHistory(current);
@@ -900,6 +1001,7 @@ async function loadHistoryInternal(saveName: string, manager: string, current: (
 let historySync: Promise<void> = Promise.resolve();
 async function syncDomainHistory(current: () => boolean): Promise<void> {
   if (window.api?.host !== 'wails' || !window.api.setDomainHistory) return;
+  if (window.api.syncSnapshotHistory) return;
   const hist = state.hist ? toRaw(state.hist) : null;
   const enabled = !!hist && hist.dates.length >= 2 && hist.map.size > 0;
   historySync = historySync.then(async () => {
@@ -921,13 +1023,14 @@ async function syncDomainHistory(current: () => boolean): Promise<void> {
 }
 
 let activeLoad: Promise<boolean> | null = null;
-let cancelActiveLoad: (() => void) | null = null;
 
-/** Request a dump, parse it in the worker, adapt it, then publish it to the store. */
+/** Open the SQLite snapshot and expose only small metadata to the store. */
 export function loadDump(force = false, recordHistory = true): Promise<boolean> {
   if (!force && state.dataReady) return Promise.resolve(true);
   if (activeLoad) return activeLoad;
-  const request = loadDumpInternal(recordHistory);
+  const request = window.api?.prepareSnapshot
+    ? loadRemoteSnapshot(recordHistory)
+    : Promise.resolve(false);
   activeLoad = request;
   void request.then(
     () => { if (activeLoad === request) activeLoad = null; },
@@ -936,197 +1039,74 @@ export function loadDump(force = false, recordHistory = true): Promise<boolean> 
   return request;
 }
 
-if (import.meta.hot) {
-  import.meta.hot.dispose(() => {
-    // A worker and its IPC listeners otherwise survive a store hot update
-    // while the native host keeps streaming the old dump.
-    cancelActiveLoad?.();
-    cancelActiveLoad = null;
-  });
-}
-
-function loadDumpInternal(recordHistory: boolean): Promise<boolean> {
+async function loadRemoteSnapshot(recordHistory: boolean): Promise<boolean> {
   state.loading = true;
   state.loadProgress = 0;
-  state.loadPhase = 'Reading saved snapshot';
+  state.loadPhase = 'Opening snapshot database';
   state.loadError = null;
   state.status = 'reading';
-
-  const worker = new Worker(new URL('../workers/dump.worker.ts', import.meta.url), { type: 'module' });
-  let offChunk: (() => void) | null = null;
-  let offEnd: (() => void) | null = null;
-  let settled = false;
-  let ended = false;
-  let timer: ReturnType<typeof setTimeout> | null = null;
-  let settle: (ok: boolean) => void = () => {};
-  let cancel: (() => void) | null = null;
-
-  const arm = () => {
-    if (timer) clearTimeout(timer);
-    timer = setTimeout(() => fail('The dump transfer did not finish.'), 10000);
-  };
-  const cleanup = () => {
-    if (timer) clearTimeout(timer);
-    offChunk?.();
-    offEnd?.();
-    worker.terminate();
-    if (cancelActiveLoad === cancel) cancelActiveLoad = null;
-    state.loading = false;
-  };
-  const fail = (message: string) => {
-    if (settled) return;
-    settled = true;
-    state.loadPhase = 'Snapshot load failed';
-    state.loadError = message;
-    state.status = 'error';
-    cleanup();
-    settle(false);
-  };
-  cancel = () => fail('The dump load was cancelled because the renderer reloaded.');
-  cancelActiveLoad = cancel;
-
-  const commit = (data: any) => {
-    if (settled) return;
+  try {
+    const prepared = await window.api.prepareSnapshot!(window.__lazyfmDomainPreset);
+    if (!prepared?.meta) throw new Error('The snapshot database did not return metadata.');
+    state.loadPhase = 'Preparing player rows';
+    state.players = markRaw([]);
+    state.allPlayers = markRaw([]);
+    state.staff = markRaw([]);
+    state.clubs = markRaw([]);
+    state.filtered = [];
+    state.meta = markRaw(prepared.meta || {});
+    state.playerCount = Number(prepared.counts?.players) || 0;
+    state.staffCount = Number(prepared.counts?.staff) || 0;
+    state.clubCount = Number(prepared.counts?.clubs) || 0;
+    state.remoteTotals = { players: 0, staff: 0, shortlist: 0, myplayer: 0 };
+    state.interestTrials.clear();
+    state.hist = null;
+    state.bulkSelected = new Set<number>();
+    state.selected = null;
     try {
-      state.loadProgress = 0.94;
-      state.loadPhase = 'Preparing player data';
-      if (!data || !data.complete || !data.meta || !data.meta.generated)
-        throw new Error('The dump is incomplete. Try again in a moment.');
-      // Wails already applies the reader adapter before domain enrichment.
-      // Keep this JS adapter for browser/legacy hosts, but don't scan a large
-      // player array a second time after Go has finished loading it.
-      const adapted = window.api?.host === 'wails' ? data : adaptFmfDump(data);
-      const all: any[] = Array.isArray(adapted.players) ? adapted.players : [];
-      const saved = normalizeShortlistIds([
-        ...state.shortlist,
-        ...(Array.isArray(adapted.meta?.gameShortlist) ? adapted.meta.gameShortlist : []),
-      ]);
-      const visiblePlayers: any[] = [];
-      const known = new Set<number>();
-      for (const player of all) {
-        const id = Number(player.id);
-        if (player.club || player.worldRep !== 0xffff || saved.has(id)) {
-          visiblePlayers.push(player);
-          if (saved.has(id)) known.add(id);
-        }
-      }
-      state.allPlayers = markRaw(all);
-      state.interestTrials.clear();
-      state.players = markRaw(visiblePlayers);
-      state.staff = markRaw(Array.isArray(adapted.staff) ? adapted.staff : []);
-      state.clubs = markRaw(Array.isArray(adapted.clubs) ? adapted.clubs : []);
-      state.meta = markRaw(adapted.meta || {});
-      state.hist = null;
-      state.filtered = [];
-      state.shortlist = new Set([...saved].filter((id) => known.has(id)));
-      saveShortlist();
-      state.bulkSelected = new Set<number>();
-      state.selected = null;
-
-      let historyRecorded: Promise<unknown> = Promise.resolve();
-      if (recordHistory) {
-        try {
-           historyRecorded = window.api.historyAdd(state.meta.saveName || '', state.meta.manager, state.meta.gameDate, state.players).catch(() => {
-            // A failed history snapshot must not invalidate the loaded dump.
-          });
-        } catch {
-          // History capture is optional; never block a loaded dump.
-        }
-      }
-
-      if (state.meta.gameDate) {
-        const d = new Date(String(state.meta.gameDate) + 'T00:00:00');
-        state.refYear = state.meta.gameYear || d.getFullYear();
-        state.refDoy = Math.floor((d.getTime() - new Date(d.getFullYear(), 0, 0).getTime()) / 864e5);
-      } else if (state.meta.gameYear) {
-        state.refYear = state.meta.gameYear;
-      }
-      state.dumpStamp = state.meta.dumpTime ?? null;
-      state.status = 'ready';
-      state.dataReady = true;
-      state.loadProgress = 1;
-      state.loadPhase = 'Snapshot ready';
-      state.loadError = null;
-      settled = true;
-      const mgr = state.meta.manager;
-      applyFilters();
-      void historyRecorded.then(async () => {
-        if (state.meta.manager !== mgr || toRaw(state.players) !== visiblePlayers) return;
-        if (recordHistory) historyLoad = null;
-        await loadHistory();
-        if (state.meta.manager === mgr && toRaw(state.players) === visiblePlayers) applyFilters();
-      });
-      cleanup();
-      settle(true);
-    } catch (err) {
-      fail(err instanceof Error ? err.message : String(err));
+      const stored = await window.api.loadShortlist!();
+      // app.sqlite is the single source of truth. Do not resurrect a stale
+      // localStorage shortlist after ClearData or on a fresh installation.
+      state.shortlist = new Set(
+        (Array.isArray(stored) ? stored : [])
+          .map(Number)
+          .filter((id) => Number.isSafeInteger(id) && id > 0),
+      );
+      try { localStorage.removeItem('fm27ms_shortlist'); } catch { /* storage unavailable */ }
+    } catch {
+      state.shortlist = new Set<number>();
     }
-  };
-
-  return new Promise<boolean>((resolveFn) => {
-    settle = resolveFn;
-    worker.onmessage = (event: MessageEvent) => {
-      const msg = event.data;
-      if (msg?.type === 'done') {
-        state.loadProgress = 0.92;
-        state.loadPhase = 'Preparing player data';
-        commit(msg.data);
-      } else if (msg?.type === 'error') fail(String(msg.message || 'Dump parsing failed.'));
-    };
-    worker.onerror = (event: ErrorEvent) => {
-      const detail = event.error instanceof Error ? event.error.message : event.message;
-      fail(detail || 'The dump parser worker stopped unexpectedly.');
-    };
-    worker.onmessageerror = () => fail('The dump parser could not receive a dump chunk.');
-
-    if (window.api?.host === 'wails' && window.api.loadSnapshot) {
-      if (timer) clearTimeout(timer);
-      timer = setTimeout(() => fail('Snapshot processing did not finish.'), 120000);
-      state.loadPhase = 'Parsing and calculating snapshot';
-      void window.api.loadSnapshot(window.__lazyfmDomainPreset).then((data) => {
-        if (settled) return;
-        worker.onmessage?.({ data: { type: 'done', data } } as MessageEvent);
-      }).catch((err: unknown) => {
-        fail(err instanceof Error ? err.message : String(err));
-      });
-      return;
+    if (state.meta.gameDate) {
+      const d = new Date(String(state.meta.gameDate) + 'T00:00:00');
+      state.refYear = state.meta.gameYear || d.getFullYear();
+      state.refDoy = Math.floor((d.getTime() - new Date(d.getFullYear(), 0, 0).getTime()) / 864e5);
+    } else if (state.meta.gameYear) {
+      state.refYear = state.meta.gameYear;
     }
-
-    offChunk = onDumpChunk((chunk: ArrayBuffer, received: number, total: number) => {
-      arm();
-      state.loadProgress = total > 0 ? Math.min(0.84, 0.84 * received / total) : 0;
-      state.loadPhase = 'Reading saved snapshot';
-      try {
-        worker.postMessage({ type: 'chunk', chunk }, [chunk]);
-      } catch (err) {
-        fail(err instanceof Error ? err.message : String(err));
-      }
-    });
-    offEnd = onDumpEnd((ok: boolean) => {
-      if (ended) return;
-      ended = true;
-      if (!ok) {
-        fail('The dump transfer ended early.');
-        return;
-      }
-      state.loadProgress = 0.86;
-      state.loadPhase = 'Finishing snapshot parse';
-      if (timer) clearTimeout(timer);
-      try {
-        worker.postMessage({ type: 'end' });
-      } catch (err) {
-        fail(err instanceof Error ? err.message : String(err));
-      }
-    });
-
-    arm();
-    void api
-      .loadDump()
-      .then((ok) => {
-        if (!ok) fail('No dump is available.');
-      })
-      .catch((err: unknown) => fail(err instanceof Error ? err.message : String(err)));
-  });
+    state.dumpStamp = prepared.key || null;
+    state.status = 'ready';
+    state.dataReady = true;
+    state.loadProgress = 1;
+    state.loadPhase = 'Snapshot ready';
+    state.loadError = null;
+    historyLoad = null;
+    applyFilters();
+    if (recordHistory && window.api.recordSnapshotHistory) {
+      void window.api.recordSnapshotHistory!()
+        .catch(() => undefined)
+        .then(() => loadHistory())
+        .then(() => applyFilters());
+    } else {
+      void loadHistory().then(() => applyFilters());
+    }
+    return true;
+  } catch (err) {
+    state.status = 'error';
+    state.loadError = err instanceof Error ? err.message : String(err);
+    return false;
+  } finally {
+    state.loading = false;
+  }
 }
 
 /** Read the active FM27 Scouting > Shortlist session and merge its UIDs. */

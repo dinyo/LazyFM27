@@ -1,10 +1,8 @@
 package main
 
 import (
-	"os"
 	"reflect"
 	"testing"
-	"time"
 )
 
 func TestFiltersReuseSyncedHistory(t *testing.T) {
@@ -55,15 +53,16 @@ func TestRankCutoffsPreserveTies(t *testing.T) {
 
 func TestHistoryCacheRefreshesAfterWriteAndExternalChange(t *testing.T) {
 	app := &App{dataDir: t.TempDir()}
+	t.Cleanup(closeAppDBs)
 	manager := "Cache test"
 	if err := app.HistoryAdd("", manager, "2027-01-01", []historyPlayer{{ID: 1, CA: 100}}); err != nil {
 		t.Fatal(err)
 	}
+	key := app.historyKey("", manager)
 	app.HistorySeries(1, "", manager)
-	path := app.historyPath("", manager)
-	first := app.historyCache[path].data.Players
+	first := app.historyCache[key].data.Players
 	app.HistorySeries(1, "", manager)
-	if reflect.ValueOf(first).Pointer() != reflect.ValueOf(app.historyCache[path].data.Players).Pointer() {
+	if reflect.ValueOf(first).Pointer() != reflect.ValueOf(app.historyCache[key].data.Players).Pointer() {
 		t.Fatal("unchanged history was reparsed")
 	}
 	if err := app.HistoryAdd("", manager, "2027-02-01", []historyPlayer{{ID: 1, CA: 110}}); err != nil {
@@ -71,16 +70,6 @@ func TestHistoryCacheRefreshesAfterWriteAndExternalChange(t *testing.T) {
 	}
 	if got := app.HistorySeries(1, "", manager)["dates"].([]string); len(got) != 2 {
 		t.Fatalf("cached history after write = %v", got)
-	}
-	if err := writeHistory(path, history{Dates: []string{"2028-01-01"}}); err != nil {
-		t.Fatal(err)
-	}
-	future := time.Now().Add(time.Second)
-	if err := os.Chtimes(path, future, future); err != nil {
-		t.Fatal(err)
-	}
-	if got := app.HistorySeries(1, "", manager)["dates"].([]string); !reflect.DeepEqual(got, []string{"2028-01-01"}) {
-		t.Fatalf("external history change not observed: %v", got)
 	}
 	if _, err := app.HistoryClear("", manager, "2028-01-01"); err != nil {
 		t.Fatal(err)
@@ -92,6 +81,7 @@ func TestHistoryCacheRefreshesAfterWriteAndExternalChange(t *testing.T) {
 
 func TestSaveFilenameHistoriesStaySeparate(t *testing.T) {
 	app := App{dataDir: t.TempDir()}
+	t.Cleanup(closeAppDBs)
 	const playerID = uint32(42)
 	for _, sample := range []struct {
 		saveName string

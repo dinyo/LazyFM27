@@ -18,6 +18,15 @@ func (a *App) CalculateSquadAnalysis(request object) (object, error) {
 		return nil, errors.New("snapshot is not loaded")
 	}
 	players := selectDomainPlayers(asRows(a.domainSnapshot["players"]), asSlice(request["ids"]))
+	if request["hideLoan"] == true {
+		eligible := make([]object, 0, len(players))
+		for _, player := range players {
+			if !isOnLoan(player) {
+				eligible = append(eligible, player)
+			}
+		}
+		players = eligible
+	}
 	meta := domainMetaForGender(asObject(a.domainSnapshot["meta"]), request["gender"])
 	if club, hasClub := request["club"]; hasClub {
 		clubName := stringValue(club)
@@ -141,14 +150,20 @@ func (a *App) CalculateSquadAnalysis(request object) (object, error) {
 		if err != nil {
 			return nil, err
 		}
-		scores := indexDomainScores(filtered, "meta")
-		primary, err := calculateDomainLineup(filtered, formation, scores, threshold)
+		eligible := make([]object, 0, len(filtered))
+		for _, player := range filtered {
+			if !isOnLoan(player) {
+				eligible = append(eligible, player)
+			}
+		}
+		scores := indexDomainScores(eligible, "meta")
+		primary, err := calculateDomainLineup(eligible, formation, scores, threshold)
 		if err != nil {
 			return nil, err
 		}
 		assigned := assignedDomainPlayers(primary)
-		remaining := make([]object, 0, len(filtered))
-		for _, player := range filtered {
+		remaining := make([]object, 0, len(eligible))
+		for _, player := range eligible {
 			if !assigned[idKey(player["id"])] {
 				remaining = append(remaining, player)
 			}

@@ -1,4 +1,4 @@
-import profiles from './growth.json' with { type: 'json' };
+import { growthProfiles as profiles } from './growthData';
 
 const POS_ATTR_PROFILE: Record<string, Record<string, number[]>> = profiles;
 const PHYS_ATTRS = new Set([

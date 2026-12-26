@@ -92,7 +92,7 @@ func (a *App) CalculateBestXI(request object) (object, error) {
 	for _, player := range players {
 		id := player["id"]
 		squadIDs = append(squadIDs, id)
-		if ignoredSet[idKey(id)] {
+		if ignoredSet[idKey(id)] || isOnLoan(player) {
 			ignoredIDs = append(ignoredIDs, id)
 			continue
 		}
@@ -168,6 +168,9 @@ func assignedDomainPlayers(result *domainLineupResult) map[string]bool {
 }
 
 func selectDomainPlayers(players []object, ids []any) []object {
+	if ids == nil {
+		return players
+	}
 	byID := make(map[string]object, len(players))
 	for _, player := range players {
 		byID[idKey(player["id"])] = player

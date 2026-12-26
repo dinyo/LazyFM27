@@ -2,9 +2,10 @@
 import UiCheckbox from '../components/ui/UiCheckbox.vue';
 import GetInterest from '../components/GetInterest.vue';
 import UiIcon from '../components/ui/UiIcon.vue';
-import { computed, ref } from 'vue';
-import { state, applyFilters, saveShortlist } from '../stores/state';
+import { computed, ref, shallowRef, watch } from 'vue';
+import { state, applyFilters, saveShortlist, remoteTableEnabled, remoteRowsRequest, remoteRowsKey } from '../stores/state';
 import DataTable from '../components/DataTable.vue';
+import RemoteRowsTable from '../components/RemoteRowsTable.vue';
 import type { Column } from '../components/DataTable.vue';
 import FilterSidebar from '../components/FilterSidebar.vue';
 import { interestColumns } from '../lib/interestTrial';
@@ -38,6 +39,23 @@ import {
 
 const props = withDefaults(defineProps<{ mode?: 'players' | 'myplayer' }>(), { mode: 'players' });
 const highlightLineups = ref(true);
+const remote = remoteTableEnabled();
+const remoteMyPlayers = shallowRef<any[]>([]);
+if (remote && props.mode === 'myplayer') {
+  watch(
+    () => [state.dataReady, state.dumpStamp] as const,
+    async ([ready]) => {
+      if (!ready || !window.api?.clubPlayers) return;
+      try {
+        const rows = await window.api.clubPlayers();
+        if (Array.isArray(rows)) remoteMyPlayers.value = rows;
+      } catch {
+        remoteMyPlayers.value = [];
+      }
+    },
+    { immediate: true },
+  );
+}
 
 const firstTeamLineups = computed(() => {
   const primary = new Map<string, string>();
@@ -51,7 +69,8 @@ const firstTeamLineups = computed(() => {
   const genders = state.genderPreference === 'both' ? [0, 1]
     : [state.genderPreference === 'women' ? 1 : 0];
   for (const gender of genders) {
-    const players = myClubPlayers(state.players || [], state.meta, ['first'], gender);
+    const source = remote && props.mode === 'myplayer' ? remoteMyPlayers.value : (state.players || []);
+    const players = myClubPlayers(source, state.meta, ['first'], gender);
     for (const player of players) ids.add(String(player.id));
     const lineups = squadLineupPositions(players, formation, threshold);
     for (const [id, pos] of lineups.primary) primary.set(id, pos);
@@ -79,7 +98,6 @@ const columns = computed<Column[]>(() => {
   { key: 'pos', label: 'Position', width: 95, format: (_v, row) => positionLabel(row) },
   ...(props.mode === 'myplayer' ? [{
     key: 'bestXi', label: 'Best XI', width: 85,
-    localSort: true,
     sortValue: (row: Player) => {
       const index = POS_ORDER.indexOf(position(row) as typeof POS_ORDER[number]);
       return index < 0 ? null : index;
@@ -150,6 +168,31 @@ const columns = computed<Column[]>(() => {
 
 const rows = computed<any[]>((previous) => state.mode === props.mode ? state.filtered : previous ?? []);
 const selectedIds = ref<Set<number>>(new Set());
+const bestXiSortRanks = computed(() => {
+  const ranks: Record<string, number> = {};
+  if (props.mode !== 'myplayer') return ranks;
+  const { primary, backup } = firstTeamLineups.value;
+  for (const [id, pos] of primary) {
+    const index = POS_ORDER.indexOf(pos as typeof POS_ORDER[number]);
+    if (index >= 0) ranks[id] = index;
+  }
+  for (const [id, pos] of backup) {
+    if (primary.has(id)) continue;
+    const index = POS_ORDER.indexOf(pos as typeof POS_ORDER[number]);
+    if (index >= 0) ranks[id] = index;
+  }
+  return ranks;
+});
+
+const remoteRequest = computed(() => {
+  const request = remoteRowsRequest(props.mode);
+  if (props.mode === 'myplayer') request.bestXiSortRanks = bestXiSortRanks.value;
+  return request;
+});
+const remoteKey = computed(() => {
+  const base = remoteRowsKey(props.mode);
+  return props.mode === 'myplayer' ? `${base}:${JSON.stringify(bestXiSortRanks.value)}` : base;
+});
 
 function addSelectedToShortlist(): void {
   if (!selectedIds.value.size) return;
@@ -193,18 +236,34 @@ function clearSelection(): void {
         <template #default><GetInterest v-if="mode === 'players'" :selected-ids="selectedIds" /></template>
         <template #actions><PreviewToggle /></template>
       </BulkBar>
-      <EmptyState v-if="!rows.length" message="No players match these filters. Try clearing the search." />
-      <DataTable
-        v-else
+      <RemoteRowsTable
+        v-if="remote"
         :columns="columns"
-        :rows="rows"
+        :request="remoteRequest"
+        :query-key="remoteKey"
         :row-color="mode === 'myplayer' && highlightLineups ? lineupRowColor : undefined"
+        :total-key="mode"
         storage-key="players"
         population="players"
+        empty-text="No players match these filters. Try clearing the search."
         selectable
         :selected-ids="selectedIds"
         @update:selected-ids="selectedIds = $event"
       />
+      <template v-else>
+        <EmptyState v-if="!rows.length" message="No players match these filters. Try clearing the search." />
+        <DataTable
+          v-else
+          :columns="columns"
+          :rows="rows"
+          :row-color="mode === 'myplayer' && highlightLineups ? lineupRowColor : undefined"
+          storage-key="players"
+          population="players"
+          selectable
+          :selected-ids="selectedIds"
+          @update:selected-ids="selectedIds = $event"
+        />
+      </template>
     </div>
     <PlayerPreview v-if="state.mode === mode && previewOpen && state.selected" :player="state.selected" @close="previewOpen = false" />
   </section>

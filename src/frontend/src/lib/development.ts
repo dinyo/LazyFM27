@@ -1,4 +1,4 @@
-import config from './development.json' with { type: 'json' };
+import { developmentData as config } from './developmentData';
 
 type Group = keyof typeof config.profiles;
 const positions: Record<string, string> = config.positions;

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import UiButton from '../components/ui/UiButton.vue';
+import UiCheckbox from '../components/ui/UiCheckbox.vue';
 import UiInput from '../components/ui/UiInput.vue';
 import UiIcon from '../components/ui/UiIcon.vue';
 import { computed, onMounted, ref, watch } from 'vue';
@@ -10,6 +11,7 @@ import Pitch from '../components/analysis/Pitch.vue';
 import RemainingPlayers from '../components/analysis/RemainingPlayers.vue';
 import PlayerPreview from '../components/PlayerPreview.vue';
 import { myClubPlayers } from '../lib/my-player';
+import { isOnLoan } from '../lib/models';
 import { notify } from '../components/analysis/ToastHost.vue';
 import { rowsById, state } from '../stores/state';
 import {
@@ -179,9 +181,9 @@ const useGoBestXi = computed(() => {
   state.dataReady;
   return window.api?.host === 'wails';
 });
-const playersById = computed(() =>
-  rowsById(state.players),
-);
+const playersById = computed(() => useGoBestXi.value
+  ? new Map(Object.entries(remotePlayers.value))
+  : rowsById(state.players));
 function playersForIds(ids: unknown): Player[] {
   if (!Array.isArray(ids)) return [];
   return ids
@@ -197,16 +199,58 @@ const fullSquad = computed<Player[]>(() => {
 });
 const squad = computed<Player[]>(() => useGoBestXi.value
   ? playersForIds(goBestXi.value?.activeSquadIds)
-  : fullSquad.value.filter((player) => !isIgnored(player.id)));
-const ignoredPlayers = computed<Player[]>(() => useGoBestXi.value
+  : fullSquad.value.filter((player) => !isIgnored(player.id) && !isOnLoan(player)));
+const ignoredPlayers = computed<Player[]>(() => (useGoBestXi.value
   ? playersForIds(goBestXi.value?.ignoredIds)
-  : fullSquad.value.filter((player) => isIgnored(player.id)));
+  : fullSquad.value.filter((player) => isIgnored(player.id) || isOnLoan(player)))
+  .filter((player) => !state.xiHideLoan || !isOnLoan(player)));
 const ignoredIds = computed(() => {
   const value = state.xiIgnored as unknown;
   const manual = value instanceof Set ? [...value] : Array.isArray(value) ? value : [];
   return [...manual, ...Object.keys(automatic.value).map(Number)];
 });
-const allPlayerIds = computed(() => (state.players || []).map((player) => player.id));
+const allPlayerIds = computed<number[] | null>(() => useGoBestXi.value ? null : (state.players || []).map((player) => player.id));
+const remotePlayers = ref<Record<string, any>>({});
+const remotePlayerRequests = new Set<string>();
+async function ensureRemotePlayers(ids: Iterable<unknown>): Promise<void> {
+  if (!useGoBestXi.value || !window.api?.playersById) return;
+  const want: string[] = [];
+  for (const raw of ids) {
+    if (raw == null) continue;
+    const id = String(raw);
+    if (!id || remotePlayers.value[id] || remotePlayerRequests.has(id)) continue;
+    remotePlayerRequests.add(id);
+    want.push(id);
+  }
+  if (!want.length) return;
+  try {
+    const patch = await window.api.playersById(want);
+    if (patch && typeof patch === 'object') remotePlayers.value = { ...remotePlayers.value, ...patch };
+  } catch {
+    /* Optional rows. */
+  } finally {
+    for (const id of want) remotePlayerRequests.delete(id);
+  }
+}
+function collectBestXiIds(value: unknown, out: Set<unknown>, depth = 0, inArray = false): void {
+  if (depth > 8 || value == null) return;
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      if (typeof item === 'number' || typeof item === 'string') {
+        if (/^\d+$/.test(String(item))) out.add(item);
+      } else if (item && typeof item === 'object') collectBestXiIds(item, out, depth + 1, true);
+    }
+    return;
+  }
+  if (typeof value === 'object') {
+    for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+      if (key === 'scores' || key === 'score' || key === 'average') continue;
+      if ((key === 'playerId' || key === 'id') && (typeof item === 'number' || typeof item === 'string')) {
+        if (/^\d+$/.test(String(item))) out.add(item);
+      } else collectBestXiIds(item, out, depth + 1, false);
+    }
+  }
+}
 
 function scoreIndex(mode: 'meta' | 'metapa'): ScoreIndex {
   if (!useGoBestXi.value) return indexPositionScores(squad.value, mode);
@@ -331,7 +375,12 @@ activeWatch(watch(
         formation: request.formation,
         threshold: request.threshold,
       });
-      if (revision === bestXiRevision) goBestXi.value = result;
+      if (revision === bestXiRevision) {
+        goBestXi.value = result;
+        const wanted = new Set<unknown>();
+        collectBestXiIds(result, wanted);
+        void ensureRemotePlayers(wanted);
+      }
     } catch {
       if (revision === bestXiRevision) goBestXiError.value = true;
     } finally {
@@ -365,6 +414,9 @@ async function autoFormation(): Promise<void> {
         auto: true,
       });
       if (revision !== bestXiRevision) return;
+      const wanted = new Set<unknown>();
+      collectBestXiIds(result, wanted);
+      void ensureRemotePlayers(wanted);
       if (typeof result.key === 'string' && result.key) {
         state.bestXiFormation = result.key;
         const average = Number(result.result?.average);
@@ -672,6 +724,10 @@ onMounted(() => {
 
       <div class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-700 bg-slate-900 px-4 py-2.5">
         <TeamGroupFilters v-model="state.xiTeamFilter" label="Teams" />
+        <label class="inline-flex cursor-pointer items-center gap-2 text-xs text-slate-300">
+          <UiCheckbox v-model="state.xiHideLoan" aria-label="Hide on loan" />
+          Hide on loan
+        </label>
         <fieldset v-if="state.genderPreference === 'both'" class="flex items-center gap-3 text-xs text-slate-300" aria-label="Best XI gender">
           <legend class="sr-only">Best XI gender</legend>
           <span class="text-slate-400">Gender</span>
@@ -691,9 +747,10 @@ onMounted(() => {
        <h2 class="text-xs font-semibold text-red-300">Unavailable ({{ ignoredPlayers.length }})</h2>
        <div v-for="player in ignoredPlayers" :key="player.id" class="inline-flex items-center gap-1 rounded border border-red-900 bg-slate-950 px-2 py-1">
          <button type="button" class="text-xs text-rose-100 hover:text-white" @click="openPlayer(player)">
-           {{ player.name }} <span v-if="automatic[player.id]" class="text-rose-300">· {{ automatic[player.id] }}</span>
+           {{ player.name }} <span v-if="isOnLoan(player)" class="text-rose-300">· On loan</span>
+            <span v-else-if="automatic[player.id]" class="text-rose-300">· {{ automatic[player.id] }}</span>
          </button>
-         <UiButton type="button" class="text-xs text-emerald-300" :title="`Restore ${player.name}`"
+         <UiButton v-if="!isOnLoan(player)" type="button" class="text-xs text-emerald-300" :title="`Restore ${player.name}`"
                    :aria-label="`Restore ${player.name}`" @click="restore(player.id)"><UiIcon name="plus" /></UiButton>
        </div>
        <UiButton type="button" class="ml-auto border border-red-400/50 px-2 text-xs text-red-300" @click="clearIgnored">Clear all</UiButton>

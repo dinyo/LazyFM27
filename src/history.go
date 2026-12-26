@@ -2,11 +2,9 @@ package main
 
 import (
 	"crypto/sha1"
-	"encoding/json"
+	"database/sql"
 	"fmt"
 	"math"
-	"os"
-	"path/filepath"
 	"strings"
 )
 
@@ -21,38 +19,36 @@ type historyPoint [3]*float64
 type historyPoints map[string]historyPoint
 
 type history struct {
-	Manager string                   `json:"manager"`
-	Dates   []string                 `json:"dates"`
-	Players map[uint32]historyPoints `json:"players"`
+	Manager string
+	Dates   []string
+	Players map[uint32]historyPoints
 }
 
 type cachedHistory struct {
-	info os.FileInfo
 	data history
 }
 
-// Call with historyMu held. Published histories are immutable; writers read a
-// separate copy and invalidate the cache only after a successful write.
-func (a *App) cachedHistory(path string) history {
-	info, err := os.Stat(path)
-	if cached, ok := a.historyCache[path]; ok && err == nil &&
-		cached.info.Size() == info.Size() && cached.info.ModTime() == info.ModTime() {
-		return cached.data
+func (a *App) cachedHistory(key string) history {
+	if _, err := a.stateDB(); err != nil {
+		return history{Dates: []string{}, Players: map[uint32]historyPoints{}}
 	}
-	h := readHistory(path)
-	if err == nil {
-		if a.historyCache == nil {
-			a.historyCache = make(map[string]cachedHistory)
+	if a.historyCache != nil {
+		if cached, ok := a.historyCache[key]; ok {
+			return cached.data
 		}
-		a.historyCache[path] = cachedHistory{info: info, data: h}
 	}
+	h := readHistory(key)
+	if a.historyCache == nil {
+		a.historyCache = make(map[string]cachedHistory)
+	}
+	a.historyCache[key] = cachedHistory{data: h}
 	return h
 }
 
-func (a *App) historyPath(saveName, manager string) string {
+func (a *App) historyKey(saveName, manager string) string {
 	if saveName = strings.ToLower(strings.TrimSpace(saveName)); saveName != "" {
 		hash := sha1.Sum([]byte(saveName))
-		return filepath.Join(a.dataDir, "history", fmt.Sprintf("save-%x.json", hash[:8]))
+		return fmt.Sprintf("save-%x", hash[:8])
 	}
 	if manager == "" {
 		manager = "default"
@@ -65,31 +61,115 @@ func (a *App) historyPath(saveName, manager string) string {
 		slug = "default"
 	}
 	hash := sha1.Sum([]byte(manager))
-	return filepath.Join(a.dataDir, "history", fmt.Sprintf("%s-%x.json", slug[:min(len(slug), 60)], hash[:4]))
+	return fmt.Sprintf("%s-%x", slug[:min(len(slug), 60)], hash[:4])
 }
 
-func readHistory(path string) history {
-	var h history
-	if data, err := os.ReadFile(path); err == nil {
-		if json.Unmarshal(data, &h) != nil {
-			h = history{}
+func readHistory(key string) history {
+	h := history{Dates: []string{}, Players: map[uint32]historyPoints{}}
+	db, err := appStateDB()
+	if err != nil {
+		return h
+	}
+	rows, err := db.Query(`SELECT day FROM history_dates WHERE save_key=? ORDER BY ord`, key)
+	if err != nil {
+		return h
+	}
+	for rows.Next() {
+		var day string
+		if rows.Scan(&day) == nil {
+			h.Dates = append(h.Dates, day)
 		}
 	}
-	if h.Dates == nil {
-		h.Dates = []string{}
+	rows.Close()
+	priv, err := db.Query(`SELECT player_id, day, ca, pa, value FROM history_points WHERE save_key=? ORDER BY player_id, day`, key)
+	if err != nil {
+		return h
 	}
-	if h.Players == nil {
-		h.Players = make(map[uint32]historyPoints)
+	defer priv.Close()
+	for priv.Next() {
+		var id uint32
+		var day string
+		var ca, pa, value sql.NullFloat64
+		if priv.Scan(&id, &day, &ca, &pa, &value) != nil {
+			continue
+		}
+		points := h.Players[id]
+		if points == nil {
+			points = historyPoints{}
+			h.Players[id] = points
+		}
+		var point historyPoint
+		if ca.Valid {
+			n := ca.Float64
+			point[0] = &n
+		}
+		if pa.Valid {
+			n := pa.Float64
+			point[1] = &n
+		}
+		if value.Valid {
+			n := value.Float64
+			point[2] = &n
+		}
+		points[day] = point
 	}
 	return h
 }
 
-func writeHistory(path string, h history) error {
-	data, err := json.Marshal(h)
+func writeHistory(key string, h history) error {
+	db, err := appStateDB()
 	if err != nil {
 		return err
 	}
-	return writeLocal(path, data)
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	for _, table := range []string{"history_dates", "history_points"} {
+		if _, err := tx.Exec(`DELETE FROM `+table+` WHERE save_key=?`, key); err != nil {
+			tx.Rollback()
+			return err
+		}
+	}
+	dates, err := tx.Prepare(`INSERT INTO history_dates(save_key, day, ord) VALUES(?,?,?)`)
+	if err != nil {
+		tx.Rollback()
+		return err
+	}
+	for i, day := range h.Dates {
+		if _, err := dates.Exec(key, day, i); err != nil {
+			dates.Close()
+			tx.Rollback()
+			return err
+		}
+	}
+	dates.Close()
+	points, err := tx.Prepare(`INSERT INTO history_points(save_key, player_id, day, ca, pa, value) VALUES(?,?,?,?,?,?)`)
+	if err != nil {
+		tx.Rollback()
+		return err
+	}
+	for id, byDay := range h.Players {
+		for day, point := range byDay {
+			var ca, pa, value any
+			if point[0] != nil {
+				ca = *point[0]
+			}
+			if point[1] != nil {
+				pa = *point[1]
+			}
+			if point[2] != nil {
+				value = *point[2]
+			}
+			if _, err := points.Exec(key, id, day, ca, pa, value); err != nil {
+				points.Close()
+				tx.Rollback()
+				return err
+			}
+		}
+	}
+	points.Close()
+	return tx.Commit()
 }
 
 func pointAt(points historyPoints, date string) (day string, point historyPoint) {
@@ -112,14 +192,20 @@ func (a *App) HistoryAdd(saveName, manager, date string, players []historyPlayer
 	if manager == "" || len(date) != 10 {
 		return nil
 	}
+	if _, err := a.stateDB(); err != nil {
+		return err
+	}
 	a.historyMu.Lock()
 	defer a.historyMu.Unlock()
-	path := a.historyPath(saveName, manager)
-	reset, _ := os.ReadFile(path + ".reset")
-	if date <= strings.TrimSpace(string(reset)) {
+	key := a.historyKey(saveName, manager)
+	resetDay := ""
+	if db, err := appStateDB(); err == nil {
+		_ = db.QueryRow(`SELECT day FROM history_reset WHERE save_key=?`, key).Scan(&resetDay)
+	}
+	if date <= strings.TrimSpace(resetDay) {
 		return nil
 	}
-	h := readHistory(path)
+	h := readHistory(key)
 	if size := len(h.Dates); size > 0 {
 		latest := h.Dates[size-1]
 		if latest > date {
@@ -138,7 +224,7 @@ func (a *App) HistoryAdd(saveName, manager, date string, players []historyPlayer
 		}
 		points := h.Players[p.ID]
 		if points == nil {
-			points = make(historyPoints)
+			points = historyPoints{}
 			h.Players[p.ID] = points
 		}
 		day, prev := pointAt(points, date)
@@ -164,16 +250,16 @@ func (a *App) HistoryAdd(saveName, manager, date string, players []historyPlayer
 			}
 		}
 	}
-	if err := writeHistory(path, h); err != nil {
+	if err := writeHistory(key, h); err != nil {
 		return err
 	}
-	delete(a.historyCache, path)
+	delete(a.historyCache, key)
 	return nil
 }
 
 func (a *App) HistoryDeltas(saveName, manager string, since *string) object {
 	a.historyMu.Lock()
-	h := a.cachedHistory(a.historyPath(saveName, manager))
+	h := a.cachedHistory(a.historyKey(saveName, manager))
 	a.historyMu.Unlock()
 	players := make(map[uint32][5]any)
 	if since != nil {
@@ -204,7 +290,7 @@ func (a *App) HistoryDeltas(saveName, manager string, since *string) object {
 
 func (a *App) HistorySeries(id uint32, saveName, manager string) object {
 	a.historyMu.Lock()
-	h := a.cachedHistory(a.historyPath(saveName, manager))
+	h := a.cachedHistory(a.historyKey(saveName, manager))
 	a.historyMu.Unlock()
 	entries := h.Players[id]
 	if entries == nil {
@@ -216,14 +302,18 @@ func (a *App) HistorySeries(id uint32, saveName, manager string) object {
 func (a *App) HistoryClear(saveName, manager, date string) (object, error) {
 	a.historyMu.Lock()
 	defer a.historyMu.Unlock()
-	path := a.historyPath(saveName, manager)
-	if err := writeLocal(path+".reset", []byte(date)); err != nil {
+	key := a.historyKey(saveName, manager)
+	db, err := a.stateDB()
+	if err != nil {
 		return nil, err
 	}
-	h := history{Manager: manager, Dates: []string{}, Players: make(map[uint32]historyPoints)}
-	if err := writeHistory(path, h); err != nil {
+	if _, err := db.Exec(`INSERT INTO history_reset(save_key, day) VALUES(?,?) ON CONFLICT(save_key) DO UPDATE SET day=excluded.day`, key, date); err != nil {
 		return nil, err
 	}
-	delete(a.historyCache, path)
+	h := history{Manager: manager, Dates: []string{}, Players: map[uint32]historyPoints{}}
+	if err := writeHistory(key, h); err != nil {
+		return nil, err
+	}
+	delete(a.historyCache, key)
 	return object{"ok": true}, nil
 }

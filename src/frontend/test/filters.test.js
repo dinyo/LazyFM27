@@ -17,7 +17,7 @@ registerHooks({
 
 globalThis.window = { api: {} };
 
-const { state, applyFilters } = await import('../src/stores/state.ts');
+const { state, applyFilters, remoteRowsRequest } = await import('../src/stores/state.ts');
 const { contractTypesDraft } = await import('../src/lib/contractTypes.ts');
 const models = await import('../src/lib/models.ts');
 const { nextTick } = await import('vue');
@@ -51,6 +51,19 @@ test('player tabs keep independent sort columns and directions', async () => {
   await switchTab('players');
   state.sortKey = 'ca';
   state.sortDir = -1;
+});
+
+test('desktop remote request tracks filter changes reactively', async () => {
+  const { computed } = await import('vue');
+  const request = computed(() => remoteRowsRequest('players'));
+  assert.equal(request.value.filters.search, '');
+  try {
+    state.filters.search = 'Arsenal';
+    assert.equal(request.value.filters.search, 'Arsenal');
+  } finally {
+    state.filters.search = '';
+    assert.equal(request.value.filters.search, '');
+  }
 });
 
 test('staff recruitability is enabled by default', () => {
@@ -423,6 +436,24 @@ test('staff role filter matches any preferred FM27 job family', () => {
   applyFilters();
 
   assert.deepEqual(state.filtered.map((p) => p.id), [201]);
+});
+
+test('staff free agent filter excludes employed staff', () => {
+  state.mode = 'staff';
+  state.staff = [
+    { id: 207, name: 'Free coach', prefJob: [2], _domain: { free: true } },
+    { id: 208, name: 'Employed coach', club: 'Arsenal', prefJob: [2], _domain: { free: false } },
+  ];
+  Object.assign(state.filters, {
+    search: '', ageMin: 0, ageMax: 99, caMin: 0, caMax: 999, paMin: 0, paMax: 999,
+    staffRole: '', recruitableOnly: false, shortlistOnly: false, pos: [], heightMin: 0, heightMax: 999,
+    foot: '', contract: 'free', contractExpiry: '', contractTypes: [], advF: [],
+  });
+  applyFilters();
+  assert.deepEqual(state.filtered.map((p) => p.id), [207]);
+  state.filters.contract = '';
+  applyFilters();
+  assert.deepEqual(state.filtered.map((p) => p.id), [207, 208]);
 });
 
 test('staff default recruitable filter excludes the FM27 board family', () => {

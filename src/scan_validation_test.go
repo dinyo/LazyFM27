@@ -6,21 +6,40 @@ import (
 )
 
 func TestScanValidationRejectsDamagedSnapshots(t *testing.T) {
-	const valid = `{"complete":true,"meta":{"generated":true},"players":[{"id":1}],"staff":[{"id":2}],"clubs":[{"id":3}]}`
-	if err := validateScan([]byte(valid)); err != nil {
+	valid := benchmarkDump()
+	raw, err := encodeSnapshotBinary(valid)
+	if err != nil {
 		t.Fatal(err)
 	}
-	for _, data := range []string{
-		valid[:len(valid)-1],
-		strings.Replace(valid, `"complete":true`, `"complete":false`, 1),
-		strings.Replace(valid, `"generated":true`, `"generated":null`, 1),
-		strings.Replace(valid, `[{"id":1}]`, `[]`, 1),
-		strings.Replace(valid, `[{"id":1}]`, `[{"id":}]`, 1),
-		strings.Replace(valid, `[{"id":2}]`, `null`, 1),
-		valid + ` garbage`,
-	} {
-		if err := validateScan([]byte(data)); err == nil {
-			t.Errorf("accepted damaged snapshot: %s", data)
-		}
+	if err := validateScan(raw); err != nil {
+		t.Fatal(err)
+	}
+	bad := append([]byte{}, raw[:len(raw)-1]...)
+	if err := validateScan(bad); err == nil {
+		t.Error("accepted truncated snapshot")
+	}
+	if err := validateScan([]byte("not a snapshot")); err == nil {
+		t.Error("accepted non-binary snapshot")
+	}
+	missing := benchmarkDump()
+	missing["complete"] = false
+	raw, _ = encodeSnapshotBinary(missing)
+	if err := validateScan(raw); err == nil {
+		t.Error("accepted incomplete snapshot")
+	}
+	noMeta := benchmarkDump()
+	noMeta["meta"] = object{"generated": nil}
+	raw, _ = encodeSnapshotBinary(noMeta)
+	if err := validateScan(raw); err == nil {
+		t.Error("accepted snapshot without generation metadata")
+	}
+	empty := benchmarkDump()
+	empty["players"] = []any{}
+	raw, _ = encodeSnapshotBinary(empty)
+	if err := validateScan(raw); err == nil {
+		t.Error("accepted empty players")
+	}
+	if err := validateScan([]byte(strings.Repeat("\x00", 32))); err == nil {
+		t.Error("accepted unknown binary tags")
 	}
 }

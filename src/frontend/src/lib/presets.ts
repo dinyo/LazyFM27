@@ -1,6 +1,5 @@
 import { computed, reactive, ref } from 'vue';
 import { refreshPresetViews } from '../stores/state';
-import { cancelSnapshotCacheWrite } from './snapshotCache';
 import matchLab from '../presets/match_lab';
 import * as models from './models';
 
@@ -104,7 +103,6 @@ export async function applyPreset(data: PresetData, source = 'custom', mode = pr
   if (presetBusy.value) return;
   presetBusy.value = true;
   presetError.value = '';
-  cancelSnapshotCacheWrite();
   try {
     const next = asPreset(data);
     const runtime = { ...next, projection_mode: mode };

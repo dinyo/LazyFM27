@@ -1,7 +1,6 @@
 package main
 
 import (
-	"embed"
 	"encoding/json"
 	"errors"
 	"math"
@@ -12,12 +11,7 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	fastjson "github.com/goccy/go-json"
 )
-
-//go:embed domain_data.json
-var domainDataFile embed.FS
 
 const syntheticValueSource = "fm27-guide-value-234"
 
@@ -73,15 +67,7 @@ var (
 
 func loadDomainConstants() (*domainConstants, error) {
 	constantsOnce.Do(func() {
-		data, err := domainDataFile.ReadFile("domain_data.json")
-		if err != nil {
-			constantsErr = err
-			return
-		}
-		constantsErr = json.Unmarshal(data, &constants)
-		if constantsErr != nil {
-			return
-		}
+		constants = builtinDomainConstants
 		euNationIDs = make(map[float64]bool)
 		euNationNames = make(map[string]bool)
 		for id, details := range constants.Nations {
@@ -97,19 +83,38 @@ func loadDomainConstants() (*domainConstants, error) {
 	return &constants, constantsErr
 }
 
+func (a *App) bumpQueryEpoch() {
+	a.domainQueryEpoch++
+	a.queryCacheMu.Lock()
+	a.queryCache = nil
+	a.queryCacheOrder = nil
+	a.queryCacheMu.Unlock()
+	a.clubCacheMu.Lock()
+	a.clubOrderCache = nil
+	a.clubOrderOrder = nil
+	a.clubFacetsKey = ""
+	a.clubFacetsCache = nil
+	a.clubCacheMu.Unlock()
+	a.clubRowsMu.Lock()
+	a.clubRowsKey = ""
+	a.clubRowsCache = nil
+	a.clubRowsMu.Unlock()
+}
+
 func (a *App) SetDomainPreset(data object) (object, error) {
 	preset, err := compileMetaPreset(data)
 	if err != nil {
 		return nil, err
 	}
+	presetHash := snapshotPresetFingerprint(data)
 	if _, err := loadDomainConstants(); err != nil {
 		return nil, err
 	}
 	a.waitDomainRestore()
 	a.mu.Lock()
 	a.domainPreset = preset
+	a.domainPresetHash = presetHash
 	a.domainKey = ""
-	updates := object{}
 	if a.domainSnapshot != nil {
 		meta := asObject(a.domainSnapshot["meta"])
 		enrichment := newDomainEnrichmentContext(meta)
@@ -126,119 +131,19 @@ func (a *App) SetDomainPreset(data object) (object, error) {
 			if detailsReady {
 				populatePlayerDetails(player, preset, domain)
 			}
-			updates[idKey(player["id"])] = metaDomainPatch(domain)
 		}
 		for _, staff := range staffRows {
 			enrichStaffWithContext(staff, enrichment)
 		}
-	}
-	a.mu.Unlock()
-	return updates, nil
-}
-
-// loadSnapshot reads and adapts the local snapshot in Go. The on-disk snapshot
-// remains unchanged; normalized fields are only added to the in-memory result.
-func (a *App) loadSnapshot(data object) ([]byte, error) {
-	var requestedPreset *metaPreset
-	var err error
-	if len(data) > 0 {
-		requestedPreset, err = compileMetaPreset(data)
-		if err != nil {
-			return nil, err
+		if _, err := os.Stat(a.snapshotPath()); err == nil {
+			_ = writeSnapshotSQLite(a.snapshotPath(), a.domainSnapshot, presetHash)
 		}
 	}
-	a.mu.Lock()
-	path := a.dataDir + string(os.PathSeparator) + "dump.json"
-	revision := a.dumpRevision
-	preset := a.domainPreset
-	if requestedPreset != nil {
-		preset = requestedPreset
-		a.domainPreset = requestedPreset
-	}
+	a.bumpQueryEpoch()
 	a.mu.Unlock()
-
-	info, err := os.Stat(path)
-	if err != nil {
-		return nil, err
-	}
-	cacheKey, cacheable := snapshotCacheKey(info, data, requestedPreset != nil, preset != nil)
-	if cacheable {
-		if encoded, ok := a.cachedSnapshotBytes(cacheKey, revision); ok {
-			return encoded, nil
-		}
-	}
-
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	var dump object
-	if err := fastjson.Unmarshal(raw, &dump); err != nil {
-		return nil, errors.New("the saved snapshot is not valid JSON")
-	}
-	if dump["complete"] != true {
-		return nil, errors.New("the dump is incomplete. Try again in a moment.")
-	}
-	meta := asObject(dump["meta"])
-	if meta == nil || !truthy(meta["generated"]) {
-		return nil, errors.New("the dump is incomplete. Try again in a moment.")
-	}
-
-	adaptScoutDump(dump)
-	meta = asObject(dump["meta"])
-	enrichDomainClubs(dump)
-	for _, key := range []string{"players", "staff", "clubs"} {
-		if _, ok := dump[key].([]any); !ok {
-			dump[key] = []any{}
-		}
-	}
-	players := asRows(dump["players"])
-	if preset != nil {
-		enrichment := newDomainEnrichmentContext(meta)
-		staffRows := asRows(dump["staff"])
-		enrichment.cacheExpirations(players, staffRows)
-		enrichDomainRows(players, func(player object) {
-			enrichPlayerWithContext(player, preset, enrichment)
-		})
-		enrichDomainRows(staffRows, func(staff object) {
-			enrichStaffWithContext(staff, enrichment)
-		})
-	}
-	a.mu.Lock()
-	if revision != a.dumpRevision {
-		a.mu.Unlock()
-		return nil, errors.New("the dump changed while loading; reload the dump")
-	}
-	a.mu.Unlock()
-	encoded, err := encodeSnapshot(dump)
-	if err != nil {
-		return nil, err
-	}
-	playersByID := make(map[string]object, len(players))
-	for _, player := range players {
-		playersByID[idKey(player["id"])] = player
-	}
-	a.mu.Lock()
-	if revision != a.dumpRevision {
-		a.mu.Unlock()
-		return nil, errors.New("the dump changed while loading; reload the dump")
-	}
-	a.domainSnapshot = dump
-	a.domainPlayers = playersByID
-	a.domainHistory = nil
-	if cacheable {
-		a.domainKey = cacheKey
-		// The cache is optional acceleration; a write failure must not prevent
-		// the freshly calculated snapshot from being used. Write while holding
-		// the lock so ClearData/a new scan cannot delete the cache underneath.
-		_ = a.writeSnapshotCache(cacheKey, encoded)
-	} else {
-		a.domainKey = ""
-	}
-	a.domainRestore = nil
-	a.domainRestoreKey = ""
-	a.mu.Unlock()
-	return encoded, nil
+	// Rows live in SQLite/Go; the renderer refreshes its remote windows instead
+	// of receiving a full-world patch object.
+	return object{"ok": true}, nil
 }
 
 func enrichDomainRows(rows []object, enrich func(object)) {
@@ -315,7 +220,6 @@ func (a *App) SetDomainHistory(data object) (object, error) {
 	history := asObject(data["map"])
 	a.domainHistory = history
 	enabled := data["enabled"] == true
-	updates := object{}
 	for _, player := range asRows(a.domainSnapshot["players"]) {
 		id := idKey(player["id"])
 		point := asSlice(history[id])
@@ -344,9 +248,9 @@ func (a *App) SetDomainHistory(data object) (object, error) {
 		}
 		domain["growth"] = growth
 		domain["valueBefore"] = before
-		updates[id] = object{"growth": growth, "valueBefore": before}
 	}
-	return updates, nil
+	a.bumpQueryEpoch()
+	return object{"ok": true}, nil
 }
 
 func metaDomainPatch(domain object) object {
@@ -452,6 +356,127 @@ func adaptScoutDump(dump object) {
 
 	clubs, ok := dump["clubs"].([]any)
 	if ok && len(clubs) > 0 {
+		// FM27 has separate club objects for the men's and women's teams of
+		// the same club (men's id is small, women's is 2000xxxxxx), with the
+		// same name. A name-only lookup therefore attaches both squads to
+		// whichever row was read last: most men's squads landed on the
+		// women's row (verified: 12,775 men on 2e9 rows) and the men's row
+		// showed zero players. Resolve by the player's own division first
+		// (exact, unambiguous), then by gender, then fall back to any row.
+		byName := map[string][]object{}
+		byFold := map[string][]object{}
+		clubDiv := func(club object) string {
+			return strings.TrimSpace(firstString(club["div"], club["league"]))
+		}
+		for _, raw := range clubs {
+			club := asObject(raw)
+			if club == nil {
+				continue
+			}
+			name := strings.TrimSpace(stringValue(club["name"]))
+			if name != "" {
+				byName[name] = append(byName[name], club)
+				folded := foldDomain(name)
+				byFold[folded] = append(byFold[folded], club)
+			}
+		}
+		findClubs := func(name string) []object {
+			name = strings.TrimSpace(name)
+			if rows := byName[name]; len(rows) > 0 {
+				return rows
+			}
+			return byFold[foldDomain(name)]
+		}
+		// findClubFor returns the club row for a player at clubName: exact
+		// division match wins, then the gender-matching id range, else the
+		// first row. Men have no gender field in the dump; women carry 1.
+		findClubFor := func(name string, player object) object {
+			rows := findClubs(name)
+			if len(rows) == 0 {
+				return nil
+			}
+			if len(rows) == 1 {
+				return rows[0]
+			}
+			playerDiv := strings.TrimSpace(stringValue(player["div"]))
+			if playerDiv != "" {
+				for _, club := range rows {
+					if clubDiv(club) == playerDiv {
+						return club
+					}
+				}
+			}
+			woman := asFloat(player["gender"]) == 1
+			for _, club := range rows {
+				id, ok := domainNumber(club["id"])
+				if !ok {
+					continue
+				}
+				if woman && id >= 2_000_000_000 {
+					return club
+				}
+				if !woman && id < 2_000_000_000 {
+					return club
+				}
+			}
+			return rows[0]
+		}
+		findClub := func(name string) object {
+			if rows := findClubs(name); len(rows) > 0 {
+				return rows[0]
+			}
+			return nil
+		}
+		for _, player := range players {
+			if club := findClubFor(stringValue(player["club"]), player); club != nil {
+				player["clubId"] = clubID(club)
+			} else if _, exists := player["clubId"]; !exists {
+				player["clubId"] = nil
+			}
+			if owner := stringValue(player["ownerClub"]); owner != "" {
+				if club := findClubFor(owner, player); club != nil {
+					player["ownerClubId"] = clubID(club)
+				} else if _, exists := player["ownerClubId"]; !exists {
+					player["ownerClubId"] = nil
+				}
+			} else if _, exists := player["ownerClubId"]; !exists {
+				player["ownerClubId"] = nil
+			}
+			if _, exists := player["divisionId"]; !exists {
+				player["divisionId"] = nil
+			}
+			if _, exists := player["nationalTeamId"]; !exists {
+				player["nationalTeamId"] = nil
+			}
+			if _, exists := player["playingTimeHappiness"]; !exists {
+				player["playingTimeHappiness"] = nil
+			}
+			if _, exists := player["playingTimeHappinessStatus"]; !exists {
+				player["playingTimeHappinessStatus"] = "unavailable"
+			}
+			if _, exists := player["playingTimeHappinessSource"]; !exists {
+				player["playingTimeHappinessSource"] = nil
+			}
+		}
+		for _, person := range staff {
+			if person["preferredJobId"] == nil {
+				person["preferredJobId"] = nil
+			}
+			if person["preferredJobFamily"] == nil {
+				person["preferredJobFamily"] = nil
+			}
+			if person["jobInterests"] == nil {
+				person["jobInterests"] = nil
+			}
+			if person["nationalTeamId"] == nil {
+				person["nationalTeamId"] = nil
+			}
+		}
+		if meta != nil && asFloat(meta["myClubId"]) <= 0 {
+			if club := findClub(stringValue(meta["myClub"])); club != nil {
+				meta["myClubId"] = clubID(club)
+			}
+		}
 		return
 	}
 	dump["meta"] = meta

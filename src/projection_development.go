@@ -1,21 +1,16 @@
 package main
 
 import (
-	_ "embed"
-	"encoding/json"
 	"math"
 	"slices"
 )
-
-//go:embed frontend/src/lib/development.json
-var developmentData []byte
 
 type growthProfile struct {
 	Share [3]float64
 	Focus []string
 }
 
-var growthConfig struct {
+type developmentConfig struct {
 	Positions                            map[string]string
 	Physical, Technical, Keeping, Mental []string
 	Hidden                               []string
@@ -24,12 +19,6 @@ var growthConfig struct {
 	JumpP95                              []float64
 	Outfield, Keeper                     [][5]float64
 	Profiles                             map[string]growthProfile
-}
-
-func init() {
-	if err := json.Unmarshal(developmentData, &growthConfig); err != nil {
-		panic(err)
-	}
 }
 
 func growthTrait(value any) float64 {

@@ -47,7 +47,17 @@ activeWatch(watch(() => props.player?.id, async (id) => {
   try {
     const results = await window.api.playerDomainDetails([id]);
     if (String(props.player?.id) !== String(id)) return;
-    applyDomainResults(results);
+    if (window.api?.host === 'wails' && window.api?.queryRows) {
+      const patch = results?.[String(id)];
+      if (patch) {
+        state.selected = {
+          ...props.player,
+          _domain: { ...(props.player?._domain || {}), ...patch },
+        };
+      }
+    } else {
+      applyDomainResults(results);
+    }
   } catch {
     // The lightweight preview still works if optional detail calculations fail.
   }

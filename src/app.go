@@ -2,14 +2,14 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
-
-	fastjson "github.com/goccy/go-json"
 )
 
 type object = map[string]any
@@ -39,11 +39,24 @@ type App struct {
 	scanStatus       *readerStatus
 	domainSnapshot   object
 	domainPreset     *metaPreset
+	domainPresetHash string
 	domainPlayers    map[string]object
 	domainHistory    object
 	domainKey        string
 	domainRestore    chan struct{}
 	domainRestoreKey string
+	domainQueryEpoch uint64
+	queryCacheMu     sync.Mutex
+	queryCache       map[string][]indexedDomainPlayer
+	queryCacheOrder  []string
+	clubCacheMu      sync.Mutex
+	clubOrderCache   map[string][]any
+	clubOrderOrder   []string
+	clubFacetsKey    string
+	clubFacetsCache  object
+	clubRowsMu       sync.Mutex
+	clubRowsKey      string
+	clubRowsCache    []object
 }
 
 func (a *App) startup(ctx context.Context) { a.ctx = ctx }
@@ -70,7 +83,7 @@ func (a *App) Status() object {
 			status["reader"] = a.scanStatus
 		}
 	}
-	if info, err := os.Stat(filepath.Join(a.dataDir, "dump.json")); err == nil && info.Mode().IsRegular() {
+	if info, err := os.Stat(filepath.Join(a.dataDir, snapshotDBFile)); err == nil && info.Mode().IsRegular() {
 		status["hasDump"] = true
 		status["dumpSize"] = info.Size()
 	}
@@ -78,35 +91,41 @@ func (a *App) Status() object {
 }
 
 func (a *App) readScanStatus() (*readerStatus, error) {
-	data, err := os.ReadFile(filepath.Join(a.dataDir, "scout", "status.json"))
+	data, err := os.ReadFile(filepath.Join(a.dataDir, "scout", "status.txt"))
 	if err != nil {
 		return nil, err
 	}
-	var status readerStatus
-	if err := json.Unmarshal(data, &status); err != nil {
-		return nil, err
+	status := &readerStatus{}
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		key, value, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		switch key {
+		case "state":
+			status.State = value
+		case "players":
+			status.Players, _ = strconv.Atoi(value)
+		case "staff":
+			status.Staff, _ = strconv.Atoi(value)
+		case "at":
+			status.At = value
+		case "progress":
+			status.Progress, _ = strconv.ParseFloat(value, 64)
+		case "phase":
+			status.Phase = value
+		case "error":
+			status.Error = value
+		}
 	}
-	return &status, nil
-}
-
-func (a *App) ReadDumpChunk(offset, total int64, revision uint64) ([]byte, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	file, err := os.Open(filepath.Join(a.dataDir, "dump.json"))
-	if err != nil {
-		return nil, err
+	if status.State == "" {
+		return nil, errors.New("the scan status file is invalid")
 	}
-	defer file.Close()
-	info, err := file.Stat()
-	if err != nil {
-		return nil, err
-	}
-	if offset < 0 || offset >= total || total != info.Size() || revision != a.dumpRevision {
-		return nil, errors.New("the dump changed while loading; reload the dump")
-	}
-	data := make([]byte, min(total-offset, 4*1024*1024))
-	_, err = file.ReadAt(data, offset)
-	return data, err
+	return status, nil
 }
 
 func (a *App) ScanGame() (object, error) {
@@ -144,7 +163,7 @@ func (a *App) ScanGame() (object, error) {
 		var result [1]byte
 		_, scanErr := io.ReadFull(pipe, result[:])
 		if scanErr == nil && result[0] == 1 {
-			scanErr = a.publishScan(filepath.Join(a.dataDir, "scout", "dump.json"))
+			scanErr = a.publishScan(filepath.Join(a.dataDir, "scout", "scan.bin"))
 		} else if scanErr == nil {
 			scanErr = errors.New("scan failed or incomplete; previous data kept")
 		}
@@ -182,49 +201,83 @@ func (a *App) publishScan(path string) error {
 	if err != nil {
 		return err
 	}
-	if err := validateScan(data); err != nil {
+	dump, err := decodeSnapshotBinary(data)
+	if err != nil {
+		return err
+	}
+	if err := validateScanDump(dump); err != nil {
 		return err
 	}
 	a.mu.Lock()
-	defer a.mu.Unlock()
-	if err := writeLocal(filepath.Join(a.dataDir, "dump.json"), data); err != nil {
+	preset := a.domainPreset
+	presetHash := a.domainPresetHash
+	revision := a.dumpRevision
+	a.mu.Unlock()
+
+	adaptScoutDump(dump)
+	enrichDomainClubs(dump)
+	for _, key := range []string{"players", "staff", "clubs"} {
+		if _, ok := dump[key].([]any); !ok {
+			dump[key] = []any{}
+		}
+	}
+	if preset != nil {
+		meta := asObject(dump["meta"])
+		players := asRows(dump["players"])
+		staffRows := asRows(dump["staff"])
+		enrichment := newDomainEnrichmentContext(meta)
+		enrichment.cacheExpirations(players, staffRows)
+		enrichDomainRows(players, func(player object) { enrichPlayerWithContext(player, preset, enrichment) })
+		enrichDomainRows(staffRows, func(staff object) { enrichStaffWithContext(staff, enrichment) })
+	}
+	active := a.snapshotPath()
+	if err := writeSnapshotSQLite(active, dump, presetHash); err != nil {
 		return err
 	}
-	_ = removeSnapshotCache(a.dataDir)
+	a.mu.Lock()
+	if revision != a.dumpRevision {
+		a.mu.Unlock()
+		return errors.New("another snapshot operation is running; try again")
+	}
 	a.dumpRevision++
-	return nil
-}
-
-// Validate the array shape without copying the entire snapshot into RawMessages.
-type scanRecords bool
-
-func (r *scanRecords) UnmarshalJSON(data []byte) error {
-	*r = len(data) >= 4 && data[0] == '[' && data[1] == '{'
+	a.domainSnapshot = dump
+	a.domainPlayers = nil
+	a.domainHistory = nil
+	a.domainKey = ""
+	if info, err := os.Stat(active); err == nil {
+		a.domainKey = fmt.Sprintf("%d-%d", info.ModTime().UnixNano(), info.Size())
+	}
+	a.domainRestore = nil
+	a.domainRestoreKey = ""
+	a.bumpQueryEpoch()
+	a.mu.Unlock()
+	if path == filepath.Join(a.dataDir, "scout", "scan.bin") {
+		_ = removeLocal(path)
+	}
 	return nil
 }
 
 func validateScan(data []byte) error {
-	var dump struct {
-		Complete bool `json:"complete"`
-		Meta     struct {
-			Generated json.RawMessage `json:"generated"`
-		} `json:"meta"`
-		Players scanRecords `json:"players"`
-		Staff   scanRecords `json:"staff"`
-		Clubs   scanRecords `json:"clubs"`
+	dump, err := decodeSnapshotBinary(data)
+	if err != nil {
+		return errors.New("the scouting scan did not produce a valid binary snapshot")
 	}
-	if err := fastjson.Unmarshal(data, &dump); err != nil {
-		return errors.New("the scouting scan did not produce a valid player array")
-	}
-	switch string(dump.Meta.Generated) {
-	case "", "null", "false", `""`, "0":
-		return errors.New("the scouting scan is missing generation metadata")
-	}
-	if !dump.Complete {
+	return validateScanDump(dump)
+}
+
+func validateScanDump(dump object) error {
+	if dump["complete"] != true {
 		return errors.New("the scouting scan is incomplete")
 	}
-	if !dump.Players || !dump.Staff || !dump.Clubs {
-		return errors.New("scouting scan is missing records; previous data kept")
+	meta := asObject(dump["meta"])
+	if meta == nil || !truthy(meta["generated"]) {
+		return errors.New("the scouting scan is missing generation metadata")
+	}
+	for _, key := range []string{"players", "staff", "clubs"} {
+		rows := asRows(dump[key])
+		if len(rows) == 0 {
+			return errors.New("scouting scan is missing records; previous data kept")
+		}
 	}
 	return nil
 }
@@ -243,34 +296,37 @@ func (a *App) ClearData() (object, error) {
 		return nil, err
 	}
 	for _, file := range files {
-		if file.Type().IsRegular() && archiveName.MatchString(file.Name()) {
+		if file.Type().IsRegular() && (archiveName.MatchString(file.Name()) || strings.HasSuffix(strings.ToLower(file.Name()), ".json")) {
 			if err := removeLocal(filepath.Join(a.dataDir, file.Name())); err != nil {
 				return nil, err
 			}
 		}
 	}
-	for _, name := range []string{"dump.json", "status.json", "dump.json.tmp"} {
+	for _, suffix := range []string{"-journal", "-wal", "-shm"} {
+		_ = removeLocal(filepath.Join(a.dataDir, snapshotDBFile+suffix))
+	}
+	if err := removeLocal(filepath.Join(a.dataDir, snapshotDBFile)); err != nil {
+		return nil, err
+	}
+	for _, name := range []string{"scan.bin", "status.txt", "scan.bin.tmp"} {
 		if err := removeLocal(filepath.Join(a.dataDir, "scout", name)); err != nil {
 			return nil, err
 		}
 	}
-	for _, name := range []string{"dump.json", "shortlist.json", "status.json", "diagnostics.txt", "scan-config.json", "lazyfm-native.json", snapshotCacheFile, snapshotCacheManifestFile} {
+	for _, name := range []string{"diagnostics.txt"} {
 		if err := removeLocal(filepath.Join(a.dataDir, name)); err != nil {
 			return nil, err
 		}
 	}
-	dir := filepath.Join(a.dataDir, "history")
-	entries, err := os.ReadDir(dir)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, err
-	}
-	for _, entry := range entries {
-		ext := filepath.Ext(entry.Name())
-		if entry.Type().IsRegular() && (ext == ".json" || ext == ".reset") {
-			if err := removeLocal(filepath.Join(dir, entry.Name())); err != nil {
-				return nil, err
-			}
+	scoutFiles, _ := os.ReadDir(filepath.Join(a.dataDir, "scout"))
+	for _, file := range scoutFiles {
+		name := file.Name()
+		if file.Type().IsRegular() && (strings.HasSuffix(strings.ToLower(name), ".json") || name == "scan.bin.tmp") {
+			_ = removeLocal(filepath.Join(a.dataDir, "scout", name))
 		}
+	}
+	if db, err := a.stateDB(); err == nil {
+		_, _ = db.Exec(`DELETE FROM shortlist; DELETE FROM settings; DELETE FROM history_reset; DELETE FROM history_dates; DELETE FROM history_points`)
 	}
 	return object{"ok": true}, nil
 }

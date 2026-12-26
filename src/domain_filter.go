@@ -1,8 +1,6 @@
 package main
 
 import (
-	_ "embed"
-	"encoding/json"
 	"fmt"
 	"math"
 	"sort"
@@ -19,19 +17,12 @@ var positionRank = map[string]int{
 	"MR": 7, "MC": 8, "ML": 9, "AMR": 10, "AMC": 11, "AML": 12, "ST": 13,
 }
 
-//go:embed frontend/src/lib/nationGroups.json
-var nationGroupData []byte
-
 func selectedNationFilter(filters object) func(object) bool {
 	if filters["ukIrelandOnly"] != true && filters["overseasOnly"] != true {
 		return nil
 	}
-	var groups map[string][]string
-	if err := json.Unmarshal(nationGroupData, &groups); err != nil {
-		panic(err)
-	}
 	selected := map[string]bool{}
-	for key, values := range groups {
+	for key, values := range nationGroupValues {
 		if filters[key] == true {
 			for _, value := range values {
 				selected[strings.ToLower(value)] = true
@@ -53,11 +44,102 @@ type indexedDomainPlayer struct {
 	id     any
 	index  int
 	value  any
+	values []any
+}
+
+type domainSortRule struct {
+	key string
+	dir float64
 }
 
 // ApplyDomainFilters runs the active list query in Go and returns the matching
 // player IDs in display order. The browser only maps those IDs to rendered rows.
 func (a *App) ApplyDomainFilters(request object) ([]any, error) {
+	if err := a.waitDomainSnapshot(); err != nil {
+		return nil, err
+	}
+	out, err := a.filterDomainRows(request)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]any, 0, len(out))
+	for _, item := range out {
+		ids = append(ids, item.id)
+	}
+	return ids, nil
+}
+
+// QueryRows is the SQLite/windowed replacement for shipping every player to
+// the renderer. It runs the same filter/sort engine and returns only the
+// requested slice plus the total count for the virtual scroller.
+func (a *App) QueryRows(request object) (object, error) {
+	offset := int(valueOr(request["offset"], 0))
+	if offset < 0 {
+		offset = 0
+	}
+	limit := int(valueOr(request["limit"], 200))
+	if limit < 0 {
+		limit = 0
+	}
+	if limit > 1000 {
+		limit = 1000
+	}
+	a.mu.RLock()
+	snapshotReady := a.domainSnapshot != nil
+	a.mu.RUnlock()
+	if !snapshotReady {
+		if result, ok, err := fastWindowQuery(a, request, offset, limit); ok && err == nil {
+			return result, nil
+		}
+	}
+	if err := a.waitDomainSnapshot(); err != nil {
+		return nil, err
+	}
+	base := make(object, len(request))
+	for key, value := range request {
+		if key != "offset" && key != "limit" {
+			base[key] = value
+		}
+	}
+	a.mu.RLock()
+	cacheKey := fmt.Sprintf("%d:%d:%s", a.dumpRevision, a.domainQueryEpoch, snapshotPresetFingerprint(base))
+	a.mu.RUnlock()
+	a.queryCacheMu.Lock()
+	out, ok := a.queryCache[cacheKey]
+	a.queryCacheMu.Unlock()
+	if !ok {
+		var err error
+		out, err = a.filterDomainRows(request)
+		if err != nil {
+			return nil, err
+		}
+		a.queryCacheMu.Lock()
+		if a.queryCache == nil {
+			a.queryCache = map[string][]indexedDomainPlayer{}
+		}
+		if _, exists := a.queryCache[cacheKey]; !exists {
+			a.queryCache[cacheKey] = out
+			a.queryCacheOrder = append(a.queryCacheOrder, cacheKey)
+			for len(a.queryCacheOrder) > 6 {
+				oldest := a.queryCacheOrder[0]
+				a.queryCacheOrder = a.queryCacheOrder[1:]
+				delete(a.queryCache, oldest)
+			}
+		}
+		a.queryCacheMu.Unlock()
+	}
+	if offset > len(out) {
+		offset = len(out)
+	}
+	end := min(offset+limit, len(out))
+	rows := make([]any, 0, end-offset)
+	for _, item := range out[offset:end] {
+		rows = append(rows, item.player)
+	}
+	return object{"total": len(out), "offset": offset, "rows": rows}, nil
+}
+
+func (a *App) filterDomainRows(request object) ([]indexedDomainPlayer, error) {
 	if err := a.waitDomainSnapshot(); err != nil {
 		return nil, err
 	}
@@ -394,33 +476,53 @@ func (a *App) ApplyDomainFilters(request object) ([]any, error) {
 		out = append(out, indexedDomainPlayer{player: player, id: player["id"]})
 	}
 
-	if sortKey != "sl" {
-		for i := range out {
-			out[i].value = playerSortValue(out[i].player, sortKey, request, historyMap)
+	if sortKey != "sl" && sortKey != "" {
+		rules := []domainSortRule{{key: sortKey, dir: sortDirection}}
+		for _, raw := range asSlice(request["secondarySorts"]) {
+			rule := asObject(raw)
+			if key := stringValue(rule["key"]); key != "" && key != "sl" {
+				dir := asFloat(rule["dir"])
+				if dir == 0 {
+					dir = -1
+				}
+				rules = append(rules, domainSortRule{key: key, dir: dir})
+			}
 		}
-	}
-	// Sorting uses captured scalar values only. Detail/history updates need not
-	// wait for a full-world sort to finish.
-	a.mu.RUnlock()
-	locked = false
-	if sortKey != "sl" {
+		for i := range out {
+			out[i].values = make([]any, len(rules))
+			for j, rule := range rules {
+				out[i].values[j] = playerSortValue(out[i].player, rule.key, request, historyMap)
+			}
+		}
+		// Sorting uses captured scalar values only. Detail/history updates need not
+		// wait for a full-world sort to finish.
+		a.mu.RUnlock()
+		locked = false
 		sort.SliceStable(out, func(i, j int) bool {
-			left, right := out[i].value, out[j].value
-			if isEmptyValue(left) {
-				return false
+			for k, rule := range rules {
+				left, right := out[i].values[k], out[j].values[k]
+				if isEmptyValue(left) && isEmptyValue(right) {
+					continue
+				}
+				if isEmptyValue(left) {
+					return false
+				}
+				if isEmptyValue(right) {
+					return true
+				}
+				comparison := compareDomainValues(left, right)
+				if comparison != 0 {
+					return float64(comparison)*rule.dir < 0
+				}
 			}
-			if isEmptyValue(right) {
-				return true
-			}
-			comparison := compareDomainValues(left, right)
-			return float64(comparison)*sortDirection < 0
+			return false
 		})
+	} else {
+		// Shortlist order (or no primary sort) keeps snapshot order.
+		a.mu.RUnlock()
+		locked = false
 	}
-	ids := make([]any, 0, len(out))
-	for _, item := range out {
-		ids = append(ids, item.id)
-	}
-	return ids, nil
+	return out, nil
 }
 
 func activeMetaRange(filters object, key string) bool {
@@ -535,6 +637,16 @@ func playerSortValue(player object, key string, request object, history map[stri
 			return 1.0
 		}
 		return 0.0
+	case "meta_pos":
+		if value := stringValue(domain["metaPosition"]); value != "" {
+			return value
+		}
+	case "bestXi":
+		if ranks := asObject(request["bestXiSortRanks"]); ranks != nil {
+			if rank, ok := domainNumber(ranks[idKey(player["id"])]); ok {
+				return rank
+			}
+		}
 	case "meta":
 		score, ok := queryScore(domain, "meta", stringValue(request["metaViewPos"]))
 		if ok {

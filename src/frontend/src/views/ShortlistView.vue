@@ -3,8 +3,9 @@ import UiButton from '../components/ui/UiButton.vue';
 import UiInput from '../components/ui/UiInput.vue';
 import UiIcon from '../components/ui/UiIcon.vue';
 import { computed, onUnmounted, ref } from 'vue';
-import { state, loadGameShortlist, saveShortlist } from '../stores/state';
+import { state, loadGameShortlist, saveShortlist, remoteTableEnabled, remoteRowsRequest, remoteRowsKey } from '../stores/state';
 import DataTable from '../components/DataTable.vue';
+import RemoteRowsTable from '../components/RemoteRowsTable.vue';
 import type { Column } from '../components/DataTable.vue';
 import FilterSidebar from '../components/FilterSidebar.vue';
 import FilterChips from '../components/FilterChips.vue';
@@ -100,6 +101,9 @@ const columns = computed<Column[]>(() => [
 
 const rows = computed<any[]>((previous) => state.mode === 'shortlist' ? state.filtered : previous ?? []);
 const selectedIds = ref<Set<number>>(new Set());
+const remote = remoteTableEnabled();
+const remoteRequest = computed(() => remoteRowsRequest('shortlist'));
+const remoteKey = computed(() => remoteRowsKey('shortlist'));
 const shortlistName = ref('LazyFM27');
 const notice = ref('');
 const loadingGameShortlist = ref(false);
@@ -210,17 +214,32 @@ onUnmounted(() => window.clearTimeout(noticeTimer));
       <div class="flex min-h-0 min-w-0 flex-1 gap-3">
         <div class="flex min-h-0 min-w-0 flex-1 flex-col gap-2">
           <FilterChips />
-          <EmptyState v-if="!rows.length" message="No shortlisted players match these filters." />
-          <DataTable
-            v-else
+          <RemoteRowsTable
+            v-if="remote"
             :columns="columns"
-            :rows="rows"
+            :request="remoteRequest"
+            :query-key="remoteKey"
+            total-key="shortlist"
             storage-key="shortlist"
             population="players"
+            empty-text="No shortlisted players match these filters."
             selectable
             :selected-ids="selectedIds"
             @update:selected-ids="selectedIds = $event"
           />
+          <template v-else>
+            <EmptyState v-if="!rows.length" message="No shortlisted players match these filters." />
+            <DataTable
+              v-else
+              :columns="columns"
+              :rows="rows"
+              storage-key="shortlist"
+              population="players"
+              selectable
+              :selected-ids="selectedIds"
+              @update:selected-ids="selectedIds = $event"
+            />
+          </template>
         </div>
         <PlayerPreview v-if="state.mode === 'shortlist' && previewOpen && state.selected" :player="state.selected" @close="previewOpen = false" />
       </div>

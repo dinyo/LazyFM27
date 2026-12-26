@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import UiInput from './ui/UiInput.vue';
+import AutocompleteInput from './AutocompleteInput.vue';
 import ContractTypeFilter from './ContractTypeFilter.vue';
 import { contractExpiryDraft, contractTypesDraft, supportedContractTypes } from '../lib/contractTypes';
 import { nationOptions } from '../lib/nationGroups';
@@ -13,6 +14,7 @@ import { activeWatch } from '../lib/activeWatch';
 import { state, applyFilters, loadHistory, savedMetaBounds } from '../stores/state';
 import {
   META_POSITIONS,
+  natsLabel,
   normalizeMetaPosition,
   staffRoleKeys,
 } from '../lib/models';
@@ -287,84 +289,123 @@ activeWatch(watch(
   { flush: 'sync' },
 ));
 
+const remoteFacets = ref<{
+  divisions: { name: string; playerCount: number; reputation: number }[];
+  activeDivisions: { name: string; playerCount: number; reputation: number }[];
+  staffRoles: string[];
+}>({
+  divisions: [],
+  activeDivisions: [],
+  staffRoles: [],
+});
+const remoteSidebar = computed(() => window.api?.host === 'wails' && !!window.api?.windowFacets);
+activeWatch(watch(
+  () => [props.mode, state.dataReady, state.dumpStamp] as const,
+  async () => {
+    if (!remoteSidebar.value || !state.dataReady) return;
+    try {
+      const result = await window.api.windowFacets!(props.mode);
+      if (result && typeof result === 'object') {
+        remoteFacets.value = {
+          divisions: Array.isArray(result.divisions) ? result.divisions : [],
+          activeDivisions: Array.isArray(result.activeDivisions) ? result.activeDivisions : [],
+          staffRoles: Array.isArray(result.staffRoles) ? result.staffRoles : [],
+        };
+      }
+    } catch {
+      remoteFacets.value = { divisions: [], activeDivisions: [], staffRoles: [] };
+    }
+  },
+  { immediate: true },
+));
 const historyReady = computed(
-  () => !!state.hist && state.hist.dates.length >= 2 && state.hist.map.size > 0,
+  () => !!state.hist && state.hist.dates.length >= 2 &&
+    (remoteSidebar.value || state.hist.map.size > 0),
 );
 
-const staffRoles = computed<string[]>(() =>
-  [...new Set((state.staff as any[]).flatMap((p) => staffRoleKeys(p)))].sort(
+const staffRoles = computed<string[]>(() => {
+  if (remoteSidebar.value) return [...remoteFacets.value.staffRoles];
+  return [...new Set((state.staff as any[]).flatMap((p) => staffRoleKeys(p)))].sort(
     (a, b) => a.localeCompare(b),
-  ),
-);
+  );
+});
 const interestOptions = computed(() => state.interestTrials.size ? interestLevels : []);
-interface DivisionOption {
-  name: string;
-  playerCount: number;
-}
-
-const divisionOptions = computed<DivisionOption[]>(() => {
+const divisionOptions = computed(() => {
+  const counts = new Map<string, number>();
+  const reputations = new Map<string, number>();
+  if (remoteSidebar.value) {
+    for (const row of remoteFacets.value.divisions) {
+      const name = String(row.name || '').trim();
+      if (!name) continue;
+      counts.set(name, (counts.get(name) || 0) + (Number(row.playerCount) || 0));
+      reputations.set(name, Math.max(reputations.get(name) || 0, Number(row.reputation) || 0));
+    }
+  } else {
+    for (const row of state.players as any[]) {
+      const name = String(row.div || '').trim();
+      if (name) counts.set(name, (counts.get(name) || 0) + 1);
+    }
+    const reputationTotals = new Map<string, number>();
+    const reputationCounts = new Map<string, number>();
+    for (const club of (state.clubs || []) as any[]) {
+      const name = String(club?.div || '').trim();
+      if (!name) continue;
+      const raw = Number(club?.reputation ?? club?.worldReputation);
+      if (Number.isFinite(raw) && raw > 0) {
+        reputationTotals.set(name, (reputationTotals.get(name) || 0) + raw);
+        reputationCounts.set(name, (reputationCounts.get(name) || 0) + 1);
+      }
+    }
+    for (const [name, total] of reputationTotals) {
+      reputations.set(name, total / (reputationCounts.get(name) || 1));
+    }
+  }
+  return [...counts.entries()]
+    .map(([name, count]) => ({
+      value: name,
+      label: name,
+      detail: count.toLocaleString(),
+      count,
+      reputation: reputations.get(name) || 0,
+    }))
+    .sort((a, b) => b.reputation - a.reputation || b.count - a.count || a.label.localeCompare(b.label));
+});
+const activeDivisionOptions = computed(() => {
+  const active = new Set<string>();
+  if (remoteSidebar.value) {
+    for (const row of remoteFacets.value.activeDivisions) {
+      const name = String(row.name || '').trim();
+      if (name) active.add(name);
+    }
+  } else {
+    for (const club of (state.clubs || []) as any[]) {
+      if (!['balance', 'transferBudget', 'wageBudget', 'wageUsed', 'corporateFacilities'].some(key => club?.[key] != null)) continue;
+      const name = String(club?.div || '').trim();
+      if (name) active.add(name);
+    }
+  }
+  return divisionOptions.value.filter(option => active.has(option.value));
+});
+const nationalityOptions = computed(() => {
   const rows = (staffMode.value ? state.staff : state.players) as any[];
   const counts = new Map<string, number>();
   for (const row of rows) {
-    const name = String(row.div || '').trim();
-    if (name) counts.set(name, (counts.get(name) || 0) + 1);
+    const names = new Set<string>();
+    const list = Array.isArray(row?.nat) ? row.nat : [];
+    if (list.length && list.every((value: any) => typeof value === 'string')) {
+      for (const value of list) if (value.trim()) names.add(value.trim());
+    } else {
+      for (const value of natsLabel(row).split(',')) {
+        const name = value.trim();
+        if (name && name !== '–') names.add(name);
+      }
+    }
+    for (const name of names) counts.set(name, (counts.get(name) || 0) + 1);
   }
-  return [...counts.entries()].map(([name, playerCount]) => ({ name, playerCount }));
+  return [...counts.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .map(([name, count]) => ({ value: name, label: name, detail: count.toLocaleString() }));
 });
-const filteredDivisionOptions = computed<DivisionOption[]>(() => {
-  const query = filters.div.trim().toLocaleLowerCase();
-  const matches = divisionOptions.value
-    .filter((division) => !query || division.name.toLocaleLowerCase().includes(query))
-    .sort((a, b) => query
-      ? a.name.localeCompare(b.name)
-      : b.playerCount - a.playerCount || a.name.localeCompare(b.name));
-  return matches.slice(0, query ? 50 : 12);
-});
-const divisionSuggestionsOpen = ref(false);
-const highlightedDivision = ref(-1);
-
-function openDivisionSuggestions(): void {
-  divisionSuggestionsOpen.value = true;
-  highlightedDivision.value = -1;
-}
-
-function closeDivisionSuggestions(): void {
-  window.setTimeout(() => {
-    divisionSuggestionsOpen.value = false;
-    highlightedDivision.value = -1;
-  }, 120);
-}
-
-function selectDivision(division: string): void {
-  filters.div = division;
-  divisionSuggestionsOpen.value = false;
-  highlightedDivision.value = -1;
-  commitNow();
-}
-
-function onDivisionKeydown(event: KeyboardEvent): void {
-  const options = filteredDivisionOptions.value;
-  if (event.key === 'ArrowDown') {
-    event.preventDefault();
-    divisionSuggestionsOpen.value = true;
-    highlightedDivision.value = options.length
-      ? (highlightedDivision.value + 1) % options.length
-      : -1;
-  } else if (event.key === 'ArrowUp') {
-    event.preventDefault();
-    divisionSuggestionsOpen.value = true;
-    highlightedDivision.value = options.length
-      ? (highlightedDivision.value - 1 + options.length) % options.length
-      : -1;
-  } else if (event.key === 'Enter' && divisionSuggestionsOpen.value && highlightedDivision.value >= 0) {
-    event.preventDefault();
-    const option = options[highlightedDivision.value];
-    if (option) selectDivision(option.name);
-  } else if (event.key === 'Escape') {
-    divisionSuggestionsOpen.value = false;
-    highlightedDivision.value = -1;
-  }
-}
 const savedFilterOptions = computed(() => [
   { value: '', label: 'Choose a saved filter' },
   ...savedFilters.value.map((preset) => ({ value: preset.name, label: preset.name })),
@@ -518,6 +559,11 @@ function commitNow(): void {
   clearRemovedFilters();
   filters.posMinProf = String(f.posMinProf ?? 15);
   applyFilters();
+}
+
+function toggleStaffFreeAgent(checked: boolean): void {
+  filters.contract = checked ? 'free' : '';
+  commitNow();
 }
 
 /** Change the position used for meta display and re-apply. */
@@ -858,45 +904,29 @@ onBeforeUnmount(() => window.clearTimeout(commitTimer));
       <h3 class="text-xs font-bold uppercase tracking-wider text-slate-500">Nationality &amp; competition</h3>
       <label class="flex flex-col gap-1 text-slate-400">
         Nationality
-        <UiInput v-model="filters.nat" class="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-200 outline-none placeholder:text-slate-600 focus:border-emerald-400" placeholder="e.g. Netherlands" @input="commit()" />
+        <AutocompleteInput
+          v-model="filters.nat"
+          :options="nationalityOptions"
+          placeholder="e.g. Netherlands"
+          aria-label="Nationality"
+          @input="commit()"
+          @select="commitNow"
+        />
       </label>
       <label class="flex flex-col gap-1 text-slate-400">
         Division / competition
-        <div class="relative">
-          <UiInput
-            id="division-filter"
-            v-model="filters.div"
-            class="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-200 outline-none placeholder:text-slate-600 focus:border-emerald-400"
-            placeholder="e.g. Premier League"
-            role="combobox"
-            aria-autocomplete="list"
-            aria-controls="division-filter-options"
-            :aria-expanded="divisionSuggestionsOpen"
-            :aria-activedescendant="highlightedDivision >= 0 ? `division-option-${highlightedDivision}` : undefined"
-            @input="commit(); openDivisionSuggestions()"
-            @focus="openDivisionSuggestions"
-            @blur="closeDivisionSuggestions"
-            @keydown="onDivisionKeydown"
-          />
-          <div v-if="divisionSuggestionsOpen && filteredDivisionOptions.length" id="division-filter-options" class="absolute left-0 right-0 top-full z-20 mt-1 max-h-56 overflow-y-auto rounded border border-slate-700 bg-slate-900 p-1 shadow-lg" role="listbox">
-            <div v-if="!filters.div.trim()" class="px-2 py-1 font-semibold text-slate-500">Active leagues</div>
-            <UiButton
-              v-for="(division, index) in filteredDivisionOptions"
-              :id="`division-option-${index}`"
-              :key="division.name"
-              type="button"
-              role="option"
-              :aria-selected="highlightedDivision === index"
-              :class="{ 'bg-emerald-400/20': highlightedDivision === index }"
-              class="flex w-full items-center justify-between gap-2 rounded px-2 py-1 text-left text-slate-200 hover:bg-emerald-400/20"
-              @mousedown.prevent="selectDivision(division.name)"
-              @mouseenter="highlightedDivision = index"
-            >
-              <span class="truncate">{{ division.name }}</span>
-              <span class="shrink-0 tabular-nums text-slate-500">{{ division.playerCount.toLocaleString() }}</span>
-            </UiButton>
-          </div>
-        </div>
+        <AutocompleteInput
+          v-model="filters.div"
+          :options="divisionOptions"
+          :initial-options="activeDivisionOptions"
+          open-on-empty
+          empty-label="Active leagues"
+          placeholder="e.g. Premier League"
+          input-id="division-filter"
+          aria-label="Division or competition"
+          @input="commit()"
+          @select="commitNow"
+        />
       </label>
       <label v-for="item in nationOptions" :key="item.key" :title="item.title" class="flex cursor-pointer items-center gap-2 text-slate-300">
         <UiCheckbox v-model="filters[item.key]" :aria-label="item.label" @update:model-value="commitNow()" />
@@ -1044,11 +1074,27 @@ onBeforeUnmount(() => window.clearTimeout(commitTimer));
               <h3 class="font-semibold text-slate-200">Nationality &amp; competition</h3>
               <label class="flex flex-col gap-1 text-slate-400">
                 Nationality
-                <UiInput v-model="filters.nat" class="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-200 outline-none focus:border-emerald-400" placeholder="e.g. Netherlands" @input="commit()" />
+                <AutocompleteInput
+                  v-model="filters.nat"
+                  :options="nationalityOptions"
+                  placeholder="e.g. Netherlands"
+                  aria-label="Nationality"
+                  @input="commit()"
+                  @select="commitNow"
+                />
               </label>
               <label class="flex flex-col gap-1 text-slate-400">
                 Division / competition
-                <UiInput v-model="filters.div" class="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-200 outline-none focus:border-emerald-400" placeholder="e.g. Premier League" @input="commit()" />
+                <AutocompleteInput
+                  v-model="filters.div"
+                  :options="divisionOptions"
+                  open-on-empty
+                  empty-label="All divisions"
+                  placeholder="e.g. Premier League"
+                  aria-label="Division or competition"
+                  @input="commit()"
+                  @select="commitNow"
+                />
               </label>
               <label v-for="item in nationOptions" :key="item.key" :title="item.title" class="flex cursor-pointer items-center gap-2 text-slate-300">
                 <UiCheckbox v-model="filters[item.key]" :aria-label="item.label" @update:model-value="commitNow()" />
@@ -1173,6 +1219,11 @@ onBeforeUnmount(() => window.clearTimeout(commitTimer));
                   <UiSelect v-model="filters.loanStatus" :options="loanStatusOptions" aria-label="Loan status" @update:model-value="commitNow" />
                 </label>
                 <label v-if="staffMode" class="flex cursor-pointer items-center gap-2 text-slate-300"><UiCheckbox v-model="filters.recruitableOnly" aria-label="Recruitable staff only" @change="commitNow()" />Recruitable only</label>
+                <label v-if="staffMode" class="flex cursor-pointer items-center gap-2 text-slate-300">
+                  <UiCheckbox :model-value="filters.contract === 'free'" aria-label="Free agent staff"
+                    @update:model-value="toggleStaffFreeAgent($event === true)" />
+                  Free agent
+                </label>
               </div>
               <div v-if="staffMode" class="grid gap-3 sm:grid-cols-2">
                 <label class="flex flex-col gap-1 text-slate-400">Staff role
